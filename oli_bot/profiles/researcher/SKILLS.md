@@ -12,7 +12,7 @@
 | Initial discovery, current events | `builtin__websearch` | Broadest coverage; best for recent/ongoing topics |
 | Deep-dive on a specific page | `builtin__fetch` | Extract content from a URL as Markdown. Use `clean_text=true` (default). |
 | Background, stable topics | `builtin__search_wikipedia` | Well-vetted summaries with citations; good for terminology, history, overviews |
-| Peer-reviewed research | `builtin__search_arxiv` | Academic papers, pre-prints. Use `sort_by` to control recency vs relevance. |
+| Peer-reviewed research | `builtin__arxiv` | Academic papers and pre-prints. Use `action="search"` with `sort_by` for recency vs relevance, then `action="read"` for full text or `action="download"` for the PDF. |
 | Open-source implementations | `builtin__search_github` | Code, tools, SDKs, datasets. Results include stars, language, description. |
 | Programming questions | `builtin__search_stackoverflow` | Search Stack Overflow by keyword or `tag` for code/debugging questions. |
 | Books | `builtin__search_open_library` | Book catalog lookups; returns title, author, first publication year. |
@@ -24,7 +24,8 @@
 
 - **`builtin__websearch`** returns a single string on success, or a string starting with `"Error:"` on failure. Always check for the `"Error:"` prefix — do not assume the result is valid.
 - **`builtin__fetch`** returns Markdown with a `# page title` header and `> Source: url` quote. Content is truncated at 100,000 characters — if you see `[... truncated]`, consider fetching specific sub-pages instead.
-- **`builtin__search_wikipedia`**, **`builtin__search_github`**, **`builtin__search_arxiv`** return structured `list[dict]` and raise exceptions on failure. Wrap calls in your reasoning — if one source errors, fall back to another.
+- **`builtin__search_wikipedia`** and **`builtin__search_github`** return structured `list[dict]` and raise exceptions on failure. Wrap calls in your reasoning — if one source errors, fall back to another.
+- **`builtin__arxiv`** uses `action` to select the operation: `search` returns structured `list[dict]`; `metadata` returns a metadata dict; `read` returns a manifest plus full text (which the harness may truncate); `download` returns a manifest with local file paths. `read`/`download` write into `out_dir`, require permission outside the workspace, and are previewed in dry-run mode.
 - **`builtin__websearch` and `builtin__fetch` gracefully return error strings** (they do not raise exceptions). Continue to an alternative tool rather than aborting the entire search.
 - **The new search tools** (`builtin__search_stackoverflow`, `builtin__search_open_library`, `builtin__extract_article`) also gracefully return a single string, or a string starting with `"Error:"` on failure. Treat them like `builtin__websearch` — check the `"Error:"` prefix and fall back if a source fails.
 
@@ -56,7 +57,8 @@ builtin__websearch: "topic 2026"
 
 ### Academic / technical deep-dive
 ```
-builtin__search_arxiv: "topic" sort_by=relevance
+builtin__arxiv action="search" query="topic" sort_by=relevance
+    → for the most relevant paper: builtin__arxiv action="read" arxiv_id=<id or abs URL>
 builtin__search_wikipedia: "topic"
 builtin__websearch: "topic overview 2026"
     → merge findings, note areas of consensus and disagreement

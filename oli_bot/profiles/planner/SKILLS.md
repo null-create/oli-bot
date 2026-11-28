@@ -7,7 +7,7 @@
 | Search for context | `builtin__grep` | Find relevant patterns, TODOs, existing decisions. |
 | Check existing plans | `builtin__notebook` (`action=list`, then `action=get`) | Always check for prior plans before starting a new one. |
 | Research prior art / context | `builtin__websearch`, `builtin__fetch` | Background research on external dependencies or approaches. |
-| Academic / technical depth | `builtin__search_arxiv`, `builtin__search_github` | Find prior art, existing implementations, or benchmarks. |
+| Academic / technical depth | `builtin__arxiv` (`action="search"`), `builtin__search_github` | Find prior art, existing implementations, or benchmarks. Use `action="read"` on a promising arXiv ID for full text. |
 | Wikipedia background | `builtin__search_wikipedia` | Quick orientation on a concept or technology. |
 | Full article text | `builtin__extract_article` | Pull the full body of a reference article. |
 | Internal decomposition | `builtin__think` | The most important tool — reason through phases, dependencies, risks before writing. |

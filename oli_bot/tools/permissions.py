@@ -71,6 +71,7 @@ class PermissionGate:
         known_tools: Iterable[str],
         destructive_tools: Iterable[str],
         network_tools: Iterable[str],
+        action_gating: Optional[Dict[str, Dict[str, set[str]]]] = None,
     ) -> None:
         self._session = session
         self._config = config
@@ -78,6 +79,7 @@ class PermissionGate:
         self._known_tools = set(known_tools)
         self._destructive_tools = set(destructive_tools)
         self._network_tools = set(network_tools)
+        self._action_gating = action_gating or {}
 
     def refresh_known_tools(self, known_tools: Iterable[str]) -> None:
         self._known_tools = set(known_tools)
@@ -131,7 +133,12 @@ class PermissionGate:
                 )
                 return decision
 
-        if self._config.offline_mode and name in self._network_tools:
+        action_tags = self._action_gating.get(name, {}).get(
+            arguments.get("action"), set()
+        )
+        if self._config.offline_mode and (
+            name in self._network_tools or "network" in action_tags
+        ):
             decision = PermissionDecision(
                 outcome="deny",
                 reason=(
@@ -143,7 +150,9 @@ class PermissionGate:
             logger.info("permission deny: tool=%s source=%s", name, decision.source)
             return decision
 
-        if self._config.dry_run and name in self._destructive_tools:
+        if self._config.dry_run and (
+            name in self._destructive_tools or "destructive" in action_tags
+        ):
             args_str = ", ".join(f"{k}={v!r}" for k, v in arguments.items())
             preview = f"[DRY RUN] Would execute `{name}({args_str})` — skipped"
             decision = PermissionDecision(

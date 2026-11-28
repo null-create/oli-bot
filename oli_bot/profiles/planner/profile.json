@@ -31,7 +31,7 @@
       "builtin__fetch",
       "builtin__search_wikipedia",
       "builtin__search_github",
-      "builtin__search_arxiv",
+      "builtin__arxiv",
       "builtin__extract_article",
       "builtin__think",
       "builtin__todowrite",

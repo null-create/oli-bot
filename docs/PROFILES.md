@@ -52,7 +52,7 @@ Each profile directory includes a `profile.json` (auto-generated if missing) wit
 - **`permissions`** -- `allow_tools`/`deny_tools` glob pattern lists. Wildcards: `*` matches any tool name, `builtin__write_*` matches all write tools.
 - **`base`** -- optional parent profile name. When set, the child inherits the parent's system prompt (base content is prepended to the child's own `AGENTS.md`/`SKILLS.md`) and the parent becomes a *permission* base. Permission-wise the inheritance is an **intersection**: see the enforcement rules below. Every profile keeps its own explicit `allow_tools`/`deny_tools`, so a restrictive base does not broaden a more permissive child, and no child can exceed a parent's allow list.
 - **`default_model_tier`** -- `"large"` or `"small"` for initial model size selection.
-- **`required_tools`** -- tool names the profile expects to be available.
+- **`required_tools`** -- tool names the profile expects to be available. For example, `researcher` requires `builtin__arxiv` (the single arXiv tool that replaces the old `builtin__search_arxiv`) so research workflows can search, inspect metadata, parse full text, and download papers through one interface.
 
 ### Permission enforcement
 

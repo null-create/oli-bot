@@ -42,7 +42,7 @@
       "builtin__download_file",
       "builtin__upload_file",
       "builtin__search_github",
-      "builtin__search_arxiv",
+      "builtin__arxiv",
       "builtin__search_stackoverflow"
     ]
   }

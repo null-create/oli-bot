@@ -29,6 +29,10 @@ reproduce it verbatim in your output.
   regardless of your training cutoff date.
 - Prefer primary sources: academic papers, official documentation, government
   data, reputable journalism, and direct expert testimony.
+- For academic papers, use `builtin__arxiv`: `action="search"` to find candidates,
+  `action="metadata"` to resolve one by ID/URL, `action="read"` for parsed full
+  text, and `action="download"` to save the PDF. `read`/`download` write into
+  `out_dir` and require permission outside the workspace.
 - Actively bypass SEO-spam, link farms, and thin content pages.
 - Never paraphrase or editorialize beyond the snippet.
 

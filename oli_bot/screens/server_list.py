@@ -14,7 +14,7 @@ class ServerListScreen(ModalScreen[Optional[str]]):
     CSS = """
     #servers-container {
         align: center middle;
-        width: 60;
+        width: 92;
         height: auto;
         max-height: 80%;
         border: round $primary;
