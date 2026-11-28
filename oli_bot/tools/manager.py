@@ -33,7 +33,7 @@ NETWORK_TOOLS: set[str] = {
     "upload_file",
     "search_wikipedia",
     "search_github",
-    "search_arxiv",
+    "arxiv",
     "search_stackoverflow",
     "search_open_library",
     "extract_article",
@@ -59,6 +59,17 @@ READ_ONLY_TOOLS: set[str] = {
 # Used by "plan" mode: research tools plus notebook/todowrite for drafting
 # and saving plans, but no write_file/edit_file/other destructive tools.
 PLAN_TOOLS: set[str] = READ_ONLY_TOOLS | {"notebook", "todowrite"}
+
+# Per-action overrides for tools that mix safe and write-capable operations.
+# Tags are merged with the tool-level NETWORK_TOOLS / DESTRUCTIVE_TOOLS sets.
+TOOL_ACTION_GATING: dict[str, dict[str, set[str]]] = {
+    "arxiv": {
+        "search": {"network"},
+        "metadata": {"network"},
+        "read": {"network", "destructive"},
+        "download": {"network", "destructive"},
+    }
+}
 
 
 class BuiltinToolManager:
@@ -98,6 +109,7 @@ class BuiltinToolManager:
             known_tools=self._tools.keys(),
             destructive_tools=DESTRUCTIVE_TOOLS,
             network_tools=NETWORK_TOOLS,
+            action_gating=TOOL_ACTION_GATING,
         )
 
     @property
@@ -140,6 +152,7 @@ class BuiltinToolManager:
         from .files import register_tools as reg_files
         from .directories import register_tools as reg_dirs
         from .web import register_tools as reg_web
+        from .arxiv import register_tools as reg_arxiv
         from .shell import register_tools as reg_shell
         from .parsing import register_tools as reg_parsing
         from .memory import register_tools as reg_memory
@@ -148,6 +161,7 @@ class BuiltinToolManager:
         reg_files(self)
         reg_dirs(self)
         reg_web(self)
+        reg_arxiv(self)
         reg_shell(self)
         reg_parsing(self)
         reg_memory(self)

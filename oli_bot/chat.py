@@ -1580,6 +1580,7 @@ class OliBot(App):
             "- **glob**, **grep**, **list_directory** — file search\n"
             "- **run_command** — shell commands\n"
             "- **websearch**, **fetch** — web access\n"
+            "- **arxiv** — arXiv paper search, metadata, full-text parsing, and PDF download\n"
             "- **think** — internal reasoning scratchpad\n\n"
             f'The profile name is "{name}". '
             "Create a system prompt tailored to an agent specialized for this purpose.\n\n"
@@ -3180,7 +3181,7 @@ class OliBot(App):
             "fetch",
             "search_wikipedia",
             "search_github",
-            "search_arxiv",
+            "arxiv",
         ]
         enabled_web = [t for t in web_tools if t in self._builtin_tools._tools]
         if enabled_web and not self.config.offline_mode:

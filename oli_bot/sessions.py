@@ -93,7 +93,7 @@ class Session:
         path = self._extract_path(tool_name, arguments)
         if path is None:
             return None
-        if tool_name in ("write_file", "edit_file", "download_file"):
+        if tool_name in ("write_file", "edit_file", "download_file", "arxiv"):
             if SCOPE_WRITE not in self._session_grants:
                 return SCOPE_WRITE
         elif tool_name in (
@@ -165,6 +165,8 @@ class Session:
             path_str = arguments.get("file_path")
         elif tool_name in ("glob", "grep", "list_directory", "tree"):
             path_str = arguments.get("path", ".")
+        elif tool_name == "arxiv" and arguments.get("action") in ("read", "download"):
+            path_str = arguments.get("out_dir", "arxiv_papers")
         elif tool_name == "run_command":
             path_str = arguments.get("workdir", ".")
         if path_str:

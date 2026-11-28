@@ -12,7 +12,6 @@ from urllib.parse import urljoin, urlparse
 from typing import Any, Dict, List
 
 import httpx
-import arxiv
 import wikipedia
 from ddgs import DDGS
 from bs4 import BeautifulSoup
@@ -236,34 +235,6 @@ def register_tools(manager: BuiltinToolManager) -> None:
             "required": ["query"],
         },
         handler=_search_github_handler,
-    )
-
-    manager.register_tool(
-        name="search_arxiv",
-        description="Search arXiv for academic papers related to a query. "
-        "Returns a list of papers with titles, URLs, authors, and summaries.",
-        parameters={
-            "type": "object",
-            "properties": {
-                "query": {
-                    "type": "string",
-                    "description": "The search query.",
-                },
-                "max_results": {
-                    "type": "number",
-                    "description": "Maximum number of results to return. Defaults to 10.",
-                    "default": 10,
-                },
-                "sort_by": {
-                    "type": "string",
-                    "description": "Sort criterion: 'relevance', 'lastUpdatedDate', or 'submittedDate'. Defaults to 'relevance'.",
-                    "enum": ["relevance", "lastUpdatedDate", "submittedDate"],
-                    "default": "relevance",
-                },
-            },
-            "required": ["query"],
-        },
-        handler=_search_arxiv_handler,
     )
 
     manager.register_tool(
@@ -598,12 +569,6 @@ async def _search_github_handler(query: str, max_results: int = 10):
     return await asyncio.to_thread(_search_github, query, max_results)
 
 
-async def _search_arxiv_handler(
-    query: str, max_results: int = 10, sort_by: str = "relevance"
-):
-    return await asyncio.to_thread(_search_arxiv, query, max_results, sort_by)
-
-
 def _search_wikipedia(query: str, max_results: int = 10) -> List[Dict[str, Any]]:
     """Search Wikipedia."""
     try:
@@ -696,56 +661,6 @@ def _search_github(query: str, max_results: int = 10) -> List[Dict[str, Any]]:
 
     except Exception as e:
         raise Exception(f"GitHub search failed: {str(e)}") from e
-
-
-def _search_arxiv(
-    query: str,
-    max_results: int = 10,
-    sort_by: str = "relevance",
-) -> List[Dict[str, Any]]:
-    """Search arXiv for papers."""
-    try:
-        sort_criterion = {
-            "relevance": arxiv.SortCriterion.Relevance,
-            "lastUpdatedDate": arxiv.SortCriterion.LastUpdatedDate,
-            "submittedDate": arxiv.SortCriterion.SubmittedDate,
-        }.get(sort_by, arxiv.SortCriterion.Relevance)
-
-        client = arxiv.Client()
-        search = arxiv.Search(
-            query=query,
-            max_results=max_results,
-            sort_by=sort_criterion,
-        )
-
-        results = []
-        for paper in client.results(search):
-            results.append(
-                {
-                    "title": paper.title,
-                    "url": paper.entry_id,
-                    "pdf_url": paper.pdf_url,
-                    "snippet": (
-                        paper.summary[:500] + "..."
-                        if len(paper.summary) > 500
-                        else paper.summary
-                    ),
-                    "authors": [a.name for a in paper.authors[:5]],
-                    "published": (
-                        paper.published.strftime("%Y-%m-%d") if paper.published else ""
-                    ),
-                    "updated": (
-                        paper.updated.strftime("%Y-%m-%d") if paper.updated else ""
-                    ),
-                    "categories": paper.categories,
-                    "source": "arXiv",
-                }
-            )
-
-        return results
-
-    except Exception as e:
-        raise Exception(f"arXiv search failed: {str(e)}") from e
 
 
 def _format_result_lines(records: List[Dict[str, Any]]) -> str:

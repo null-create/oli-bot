@@ -331,3 +331,59 @@ async def test_question_tool_without_callback_returns_error(
     assert any(
         e.full_text == "Proceeding on my own." for e in events if isinstance(e, Done)
     )
+
+
+@pytest.mark.integration
+async def test_arxiv_search_runs_through_real_agent_loop(
+    make_full_agent, mock_openai, auto_allow, monkeypatch
+):
+    from oli_bot.tools import arxiv as arxiv_tool
+
+    monkeypatch.setattr(
+        arxiv_tool,
+        "search_arxiv",
+        lambda query, **kwargs: [
+            {"title": "Attention Is All You Need", "source": "arXiv"}
+        ],
+    )
+
+    agent, _ = make_full_agent(workspace=None, offline_mode=False)
+    mock_openai.script(
+        (
+            "stream",
+            [
+                cc(
+                    delta={
+                        "tool_calls": [
+                            tool_delta(
+                                0,
+                                tc_id="a1",
+                                name="builtin__arxiv",
+                                args='{"action": "search", "query": "attention"}',
+                            )
+                        ]
+                    }
+                ),
+                cc(
+                    finish="tool_calls",
+                    usage={"prompt_tokens": 4, "completion_tokens": 2},
+                ),
+            ],
+        ),
+        (
+            "stream",
+            [
+                cc(content="Found it."),
+                cc(finish="stop", usage={"prompt_tokens": 6, "completion_tokens": 3}),
+            ],
+        ),
+    )
+
+    from oli_bot.models import Done, Message, ToolCallResult
+
+    messages = [Message(role="user", content="find that attention paper")]
+    events = [ev async for ev in agent.process(messages, confirm_callback=auto_allow)]
+    results = [e for e in events if isinstance(e, ToolCallResult)]
+    assert len(results) == 1
+    assert "Attention Is All You Need" in results[0].result
+    assert any(e.full_text == "Found it." for e in events if isinstance(e, Done))

@@ -39,7 +39,7 @@
       "builtin__fetch",
       "builtin__search_wikipedia",
       "builtin__search_github",
-      "builtin__search_arxiv",
+      "builtin__arxiv",
       "builtin__search_stackoverflow",
       "builtin__search_open_library",
       "builtin__extract_article",

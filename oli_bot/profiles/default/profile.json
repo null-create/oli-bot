@@ -7,7 +7,7 @@
   "required_tools": [],
   "base": null,
   "permissions": {
-    "allow_tools": ["builtin__*"],
+    "allow_tools": ["builtin__*", "builtin__arxiv"],
     "deny_tools": []
   }
 }

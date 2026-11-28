@@ -7,7 +7,7 @@ flowchart TD
     User["User Terminal<br/>(Textual TUI Application)"]
     Chat["chat.py (Main Loop)<br/>- User input handling<br/>- Command processing<br/>- Markdown rendering<br/>- Session management"]
     AgentNode["Agent (agent.py)<br/>- Process user input<br/>- Generate tool calls<br/>- Aggregate results<br/>- Maintain context"]
-    Tools["Tool Manager (tools/*)<br/>- read_file<br/>- write_file<br/>- run_command<br/>- websearch<br/>- notebook<br/>- dispatch"]
+    Tools["Tool Manager (tools/*)<br/>- read_file<br/>- write_file<br/>- run_command<br/>- websearch<br/>- arxiv (search/metadata/read/download)<br/>- notebook<br/>- dispatch"]
     Perm["Permission System<br/>(mcp_client.py + profiles/perm)<br/>- Validate actions<br/>- Grant/deny<br/>- Session tracking<br/>- Audit logging<br/>- Workspace scope"]
     Backend["Backend Abstraction (backend.py)<br/>- Unified interface<br/>- Streaming aggregation<br/>- Tool call parsing<br/>- Token management"]
     Ollama["Ollama (Local)"]
