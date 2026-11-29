@@ -15,6 +15,18 @@ Every backend's `generate()` and `stream_generate()` accept a `max_tokens` cap. 
 
 If generation is cut off mid-tool-call, the `arguments` JSON is truncated. Backends parse it leniently (`tool_call_from_raw`) and set `ToolCall.parse_error`; the agent returns that error as the tool result so the model can retry with a smaller payload instead of the run failing.
 
+## Streaming lifecycle, retries, and empty responses
+
+Every `stream_generate()` implementation emits `UsageChunk` **last** and the agent treats it as terminal: once usage arrives it stops waiting for the provider to close the SSE socket. This prevents a lingering connection from turning a complete answer into a timeout.
+
+`request_timeout`, `max_retries`, and `retry_delay` are applied by the shared `call_with_retries()` helper to request initiation on OpenAI, Ollama, and HuggingFace. Only transient failures (connect failures, timeouts, 429/5xx) are retried; 400s and `CancelledError` are not. OpenAI's own SDK retry loop is disabled so there is one retry policy. `request_timeout` bounds connect/write/pool waits; long streaming reads are governed by `first_chunk_timeout` / `stream_timeout` instead.
+
+`first_chunk_timeout` now waits for the first **answer** chunk (non-empty text or a tool call). Thinking deltas and trailing usage do not consume the grace period, so reasoning-only prefixes no longer truncate long tool-heavy rounds. If a stall happens after answer data has already arrived, the agent finalizes with the collected output rather than discarding it.
+
+A successful HTTP round can still yield no text and no tool calls (reasoning-only output, output-token limits, refusals, provider hiccups). The agent retries such a round once; if it is still empty it emits an explicit `Error` — "Model '…' returned an empty response (no text or tool calls) — The backend is reachable; retry … or check max_tokens/context limits" — followed by `Done(full_text="")`. The TUI no longer blames backend availability for this case. The Responses API stream also falls back to parsing `response.completed.output` when no deltas arrived, and raises on incomplete/refusal-only completions.
+
+Ollama sends `num_ctx` (not the legacy `n_ctx`) on both streaming and non-streaming paths, and accumulates streamed tool calls by position so split argument fragments produce one `ToolCallChunk`.
+
 ## Ollama
 
 Connects to a local Ollama server. Default URL: `http://localhost:11434`.

@@ -72,6 +72,14 @@ class _RaisingStub:
         yield  # pragma: no cover
 
 
+class _EmptyStub:
+    model = "stub-empty"
+
+    async def stream_generate(self, messages, tools=None, max_tokens=None):
+        if False:  # pragma: no cover — keeps this an async generator
+            yield
+
+
 class _ConcurrencyProbeStub:
     """Tracks how many ``stream_generate`` calls are in flight at once.
 
@@ -390,6 +398,18 @@ def test_chat_completion_error(api):
     body = resp.json()
     assert "error" in body
     assert body["error"]["type"] == "server_error"
+
+
+def test_chat_completion_empty_response_surfaces_actionable_error(api):
+    api.reset(_EmptyStub())
+    resp = api.client.post(
+        "/v1/chat/completions",
+        json={"messages": [{"role": "user", "content": "hi"}]},
+    )
+    assert resp.status_code == 500
+    message = resp.json()["error"]["message"].lower()
+    assert "empty response" in message
+    assert "backend is reachable" in message
 
 
 def test_chat_completions_serialized_under_concurrency(api):

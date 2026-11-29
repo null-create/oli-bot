@@ -2779,6 +2779,10 @@ class OliBot(App):
                             # history-safety sentinel after every error path
                             # in agent.py; showing this message in that case
                             # would silently overwrite the real error text.
+                            # Agent-level empty-stream retries and the explicit
+                            # "empty response" Error event should normally make
+                            # this branch unreachable — keep it as an honest
+                            # last resort rather than blaming backend health.
                             try:
                                 ts_display = (
                                     self._format_timestamp(assistant_ts)
@@ -2790,7 +2794,7 @@ class OliBot(App):
                                     title += f" [dim]· {ts_display}[/dim]"
                                 msg_widget.update(
                                     self._flat(
-                                        "[red]No response received. Is the backend running and the model available?[/red]",
+                                        "[red]The model returned no answer and reported no error. Try again, switch models, or check the log for details.[/red]",
                                         title,
                                     )
                                 )

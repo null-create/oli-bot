@@ -22,6 +22,7 @@ from .base import (
     TEMPERATURE,
     ModelBackend,
     StreamEvent,
+    call_with_retries,
     estimate_tokens,
     tool_call_from_raw,
 )
@@ -75,7 +76,8 @@ class HuggingFaceBackend(ModelBackend):
             tools if tools else [],
         )
         try:
-            response: ChatCompletionOutput = await self.client.chat.completions.create(
+            response: ChatCompletionOutput = await call_with_retries(
+                self.client.chat.completions.create,
                 model=active_model,
                 messages=_format_messages(messages, stringify_arguments=True),
                 tools=_format_tools(tools) if tools else [],
@@ -132,7 +134,8 @@ class HuggingFaceBackend(ModelBackend):
         max_tokens: Optional[int] = None,
     ) -> AsyncIterator[StreamEvent]:
         try:
-            stream = await self.client.chat.completions.create(
+            stream = await call_with_retries(
+                self.client.chat.completions.create,
                 model=self.model,
                 messages=_format_messages(messages, stringify_arguments=True),
                 tools=_format_tools(tools or []),
