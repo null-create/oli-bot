@@ -511,9 +511,7 @@ class OpenAIBackend(ModelBackend):
         # ``response.completed`` object instead of SSE deltas. Parse it once
         # here so a healthy but batched response is not treated as empty.
         if not saw_answer and completed_response is not None:
-            content, final_tool_calls = self._parse_responses_output(
-                completed_response
-            )
+            content, final_tool_calls = self._parse_responses_output(completed_response)
             if content:
                 saw_answer = True
                 yield TextChunk(content)
