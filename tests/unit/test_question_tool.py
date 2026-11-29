@@ -241,7 +241,9 @@ async def test_question_screen_wraps_long_question():
 
 
 async def test_question_screen_wraps_long_option():
-    option = "No, wait until the replicas are fully upgraded and tested in staging first"
+    option = (
+        "No, wait until the replicas are fully upgraded and tested in staging first"
+    )
     app = _QuestionHost([{"question": "Proceed?", "options": [option, "Yes"]}])
     async with app.run_test(size=(60, 30)):
         radio = app.screen.query_one("#q0-opt0")

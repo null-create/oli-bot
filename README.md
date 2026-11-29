@@ -124,12 +124,12 @@ can pick up where you left off.
 | `/voice`                                                 | Toggle voice mode (mic → STT → LLM → TTS)                                                |
 | `/clear`                                                 | Clear the conversation                                                                   |
 | `/home`                                                  | Return to the home screen                                                                |
-| `Ctrl+Q` / `Ctrl+L` / `Ctrl+Y`                           | Quit / Clear / Copy last message                                                         |
-| `Ctrl+I` (or `Esc` while generating)                      | Interrupt the current response; the prompt is restored to the input box                  |
+| `Ctrl+Q` / `Ctrl+L` / `Ctrl+C`                           | Quit / Clear / Copy last message                                                         |
+| `Ctrl+I`                                                 | Interrupt the current response; the prompt is restored to the input box                  |
 
 ## Interrupting a response
 
-Press `Ctrl+I` (or `Esc`) while the assistant is streaming or running tools to stop the turn. The partial response stays on screen marked `(interrupted)`, the originating user message is removed from history, and its text is restored to the input box so you can edit and resubmit. Shell commands started by the turn are killed, and a delegated `dispatch` fan-out is cancelled rather than left running in the background.
+Press `Ctrl+I` (the only interrupt key) while the assistant is streaming or running tools to stop the turn. The partial response stays on screen marked `(interrupted)`, the originating user message is removed from history, and its text is restored to the input box so you can edit and resubmit. Shell commands started by the turn are killed, and a delegated `dispatch` fan-out is cancelled rather than left running in the background.
 
 > The Transformers backend cannot currently be interrupted mid-generation: its synchronous `TextIteratorStreamer` loop only observes cancellation once the current generation finishes. Local Transformers runs therefore stop at the next checkpoint, not instantly. Ollama, OpenAI, and HuggingFace backends cancel promptly.
 

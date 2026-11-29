@@ -371,7 +371,7 @@ class OliBot(App):
     BINDINGS = [
         ("ctrl+q", "app.quit", "Quit"),
         ("ctrl+l", "clear_chat", "Clear"),
-        ("ctrl+y", "copy_last_message", "Copy"),
+        ("ctrl+c", "copy_last_message", "Copy"),
     ]
 
     def __init__(
@@ -764,7 +764,7 @@ class OliBot(App):
         status.add_column(justify="right")
         hints = (
             "[dim]^Q[/dim] quit   [dim]^I[/dim] interrupt   "
-            "[dim]^L[/dim] clear   [dim]^Y[/dim] copy"
+            "[dim]^L[/dim] clear   [dim]^C[/dim] copy"
         )
         info = (
             f"{self._status_badges()}  {model_part} "
@@ -826,14 +826,12 @@ class OliBot(App):
             self._accept_command_suggestion(self._command_matches[idx])
 
     def on_key(self, event: events.Key) -> None:
-        # Ctrl+I is delivered as "tab" by terminals that cannot distinguish
-        # the two (and Textual aliases it), so accept both while generating.
-        # Escape is the universal fallback. Autocomplete owns Tab/Escape when
-        # its suggestion list is visible.
+        # Ctrl+I is the only interrupt key. Escape stays available to modals
+        # and autocomplete, and Tab stays reserved for autocomplete.
         if (
             not self._command_matches
             and self._response_active()
-            and event.key in ("ctrl+i", "tab", "escape")
+            and event.key == "ctrl+i"
         ):
             self.action_interrupt()
             event.stop()
@@ -943,7 +941,8 @@ class OliBot(App):
                 "  [bold]/help[/bold]                  — show this message\n"
                 "  [bold]Ctrl+Q[/bold]                 — quit\n"
                 "  [bold]Ctrl+I[/bold]                 — interrupt the current response\n"
-                "  [bold]Ctrl+L[/bold]                 — clear",
+                "  [bold]Ctrl+L[/bold]                 — clear\n"
+                "  [bold]Ctrl+C[/bold]                 — copy the last message",
             )
         elif cmd == "/clear":
             self.action_clear_chat()

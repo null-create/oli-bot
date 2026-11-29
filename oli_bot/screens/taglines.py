@@ -85,7 +85,7 @@ TAGLINES = [
     "Better than a Clippy jump scare, usually",
     "Void where prohibited",
     "Batteries not included",
-    "​Certified 100% organic synthetic thinking"
+    "​Certified 100% organic synthetic thinking",
 ]
 
 
