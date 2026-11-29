@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import AsyncIterator, Dict, List, Optional
+from typing import Any, AsyncIterator, Dict, List, Optional
 
 from openai import AsyncOpenAI
 from openai.types.chat import ChatCompletion as OpenAIResponse
@@ -26,6 +26,8 @@ from .base import (
     TEMPERATURE,
     ModelBackend,
     StreamEvent,
+    backend_http_timeout,
+    call_with_retries,
     estimate_tokens,
     tool_call_from_raw,
 )
@@ -47,6 +49,27 @@ elif isinstance(_raw_headers, dict):
     _OPTIONAL_HEADERS = _raw_headers
 else:
     _OPTIONAL_HEADERS = {}
+
+
+def _is_stream_options_rejection(exc: BaseException) -> bool:
+    """True when a provider rejects the optional ``stream_options`` field.
+
+    These providers need one retry without the field, but generic transient
+    failures are already handled by ``call_with_retries`` and must not consume
+    the compatibility fallback.
+    """
+    status = getattr(exc, "status_code", None)
+    if status is None:
+        response = getattr(exc, "response", None)
+        status = getattr(response, "status_code", None)
+    if status is not None:
+        try:
+            if int(status) == 400:
+                return True
+        except (TypeError, ValueError):
+            pass
+    text = f"{exc.__class__.__name__.lower()} {str(exc).lower()}"
+    return "stream_options" in text or "unsupported parameter" in text
 
 
 class OpenAIBackend(ModelBackend):
@@ -71,14 +94,24 @@ class OpenAIBackend(ModelBackend):
             if responses_enabled is None
             else responses_enabled
         )
+        # Retry policy is owned by call_with_retries() so the same settings
+        # apply to every backend; disable the SDK's independent retry loop.
         self.client = AsyncOpenAI(
-            api_key=api_key, base_url=base_url, default_headers=_OPTIONAL_HEADERS
+            api_key=api_key,
+            base_url=base_url,
+            default_headers=_OPTIONAL_HEADERS,
+            timeout=backend_http_timeout(),
+            max_retries=0,
         )
 
     def set_base_url(self, url: str) -> None:
         self.base_url = url
         self.client = AsyncOpenAI(
-            api_key=self.api_key, base_url=url, default_headers=_OPTIONAL_HEADERS
+            api_key=self.api_key,
+            base_url=url,
+            default_headers=_OPTIONAL_HEADERS,
+            timeout=backend_http_timeout(),
+            max_retries=0,
         )
 
     async def generate(
@@ -104,7 +137,8 @@ class OpenAIBackend(ModelBackend):
                 tools if tools else [],
             )
             if self.responses_enabled:
-                response: OpenAIResponsesResponse = await self.client.responses.create(
+                response: OpenAIResponsesResponse = await call_with_retries(
+                    self.client.responses.create,
                     model=model if model else self.model,
                     input=_format_responses_messages(
                         messages, image_style=self.vision_style
@@ -134,7 +168,8 @@ class OpenAIBackend(ModelBackend):
                     usage=usage,
                 )
 
-            response = await self.client.chat.completions.create(
+            response = await call_with_retries(
+                self.client.chat.completions.create,
                 model=model if model else self.model,
                 messages=formatted,
                 max_tokens=max_tokens,
@@ -209,30 +244,33 @@ class OpenAIBackend(ModelBackend):
             )
             _validate_message_content_blocks(formatted_messages)
 
+            request_kwargs: Dict[str, Any] = {
+                "model": self.model,
+                "messages": formatted_messages,
+                "tools": _format_tools(tools) if tools else [],
+                "tool_choice": "auto" if tools else "none",
+                "stream": True,
+            }
+            if max_tokens:
+                request_kwargs["max_tokens"] = max_tokens
             try:
-                response = await self.client.chat.completions.create(
-                    model=self.model,
-                    messages=formatted_messages,
-                    tools=_format_tools(tools) if tools else [],
-                    tool_choice="auto" if tools else "none",
-                    stream=True,
+                response = await call_with_retries(
+                    self.client.chat.completions.create,
+                    **request_kwargs,
                     stream_options={"include_usage": True},
-                    **({"max_tokens": max_tokens} if max_tokens else {}),
                 )
             except Exception as e:
                 # Some OpenAI-compatible providers (Bedrock proxies, LM Studio,
-                # older vLLM, ...) reject the stream_options param. Retry once
-                # without it; usage then falls back to estimation.
+                # older vLLM, ...) reject stream_options. That compatibility
+                # retry is separate from the configured transient-error retry
+                # policy already applied by call_with_retries().
+                if not _is_stream_options_rejection(e):
+                    raise
                 logger.debug(
                     "Provider rejected stream_options, retrying without usage: %s", e
                 )
-                response = await self.client.chat.completions.create(
-                    model=self.model,
-                    messages=formatted_messages,
-                    tools=_format_tools(tools) if tools else [],
-                    tool_choice="auto" if tools else "none",
-                    stream=True,
-                    **({"max_tokens": max_tokens} if max_tokens else {}),
+                response = await call_with_retries(
+                    self.client.chat.completions.create, **request_kwargs
                 )
             tool_calls_acc: Dict[int, dict] = {}
             flushed = False
@@ -377,34 +415,39 @@ class OpenAIBackend(ModelBackend):
         )
         responses_tools = _format_responses_tools(tools) if tools else []
 
+        request_kwargs: Dict[str, Any] = {
+            "model": self.model,
+            "input": input_items,
+            "tools": responses_tools,
+            "tool_choice": "auto" if tools else "none",
+            "stream": True,
+        }
+        if max_tokens:
+            request_kwargs["max_output_tokens"] = max_tokens
         try:
-            response = await self.client.responses.create(
-                model=self.model,
-                input=input_items,
-                tools=responses_tools,
-                tool_choice="auto" if tools else "none",
-                stream=True,
+            response = await call_with_retries(
+                self.client.responses.create,
+                **request_kwargs,
                 stream_options={"include_usage": True},
-                **({"max_output_tokens": max_tokens} if max_tokens else {}),
             )
         except Exception as e:
+            if not _is_stream_options_rejection(e):
+                raise
             logger.debug(
                 "Provider rejected responses stream_options, retrying without usage: %s",
                 e,
             )
-            response = await self.client.responses.create(
-                model=self.model,
-                input=input_items,
-                tools=responses_tools,
-                tool_choice="auto" if tools else "none",
-                stream=True,
-                **({"max_output_tokens": max_tokens} if max_tokens else {}),
+            response = await call_with_retries(
+                self.client.responses.create, **request_kwargs
             )
 
         tool_calls_acc: Dict[str, dict] = {}
         parser = _StreamingThinkParser()
         streamed_text = ""
+        refusal_text = ""
         usage = None
+        completed_response = None
+        saw_answer = False
         async for event in response:
             etype = getattr(event, "type", "")
             if etype == "response.output_text.delta":
@@ -412,6 +455,8 @@ class OpenAIBackend(ModelBackend):
                 streamed_text += delta
                 for kind, text in parser.feed(delta):
                     if text:
+                        if kind == "text":
+                            saw_answer = True
                         yield (
                             ThinkingChunk(text)
                             if kind == "thinking"
@@ -424,7 +469,10 @@ class OpenAIBackend(ModelBackend):
                 delta = getattr(event, "delta", "") or ""
                 if delta:
                     yield ThinkingChunk(delta)
+            elif etype == "response.refusal.delta":
+                refusal_text += getattr(event, "delta", "") or ""
             elif etype == "response.function_call_arguments.delta":
+                saw_answer = True
                 item_id = getattr(event, "item_id", "")
                 entry = tool_calls_acc.setdefault(
                     item_id, {"name": "", "arguments": ""}
@@ -434,9 +482,11 @@ class OpenAIBackend(ModelBackend):
                 "response.function_call_arguments.done",
                 "response.output_item.done",
             ):
+                saw_answer = True
                 self._fold_responses_tool_call(event, tool_calls_acc)
             elif etype == "response.completed":
                 completed = getattr(event, "response", None)
+                completed_response = completed
                 if (
                     completed is not None
                     and getattr(completed, "usage", None) is not None
@@ -453,7 +503,37 @@ class OpenAIBackend(ModelBackend):
 
         for kind, text in parser.flush():
             if text:
+                if kind == "text":
+                    saw_answer = True
                 yield ThinkingChunk(text) if kind == "thinking" else TextChunk(text)
+
+        # Some providers deliver text/tool calls only in the terminal
+        # ``response.completed`` object instead of SSE deltas. Parse it once
+        # here so a healthy but batched response is not treated as empty.
+        if not saw_answer and completed_response is not None:
+            content, final_tool_calls = self._parse_responses_output(
+                completed_response
+            )
+            if content:
+                saw_answer = True
+                yield TextChunk(content)
+            if final_tool_calls:
+                saw_answer = True
+                yield ToolCallChunk(final_tool_calls)
+
+        status = getattr(completed_response, "status", None)
+        if status == "incomplete" and not saw_answer:
+            raise RuntimeError(
+                "Responses API completed with status 'incomplete' and no text "
+                "or tool calls (check max_output_tokens / context limits)"
+            )
+        refusal = refusal_text or (
+            self._responses_refusal(completed_response)
+            if completed_response is not None
+            else ""
+        )
+        if refusal and not saw_answer:
+            raise RuntimeError(f"Responses API returned a refusal only: {refusal}")
 
         if tool_calls_acc:
             tool_calls = [
@@ -473,6 +553,21 @@ class OpenAIBackend(ModelBackend):
                 estimated=True,
             )
         yield UsageChunk(usage)
+
+    @staticmethod
+    def _responses_refusal(response: Optional[OpenAIResponsesResponse]) -> str:
+        """Return refusal text from a Responses object, if any."""
+        if response is None:
+            return ""
+        parts: List[str] = []
+        for item in getattr(response, "output", None) or []:
+            for part in getattr(item, "content", None) or []:
+                if getattr(part, "type", "") != "refusal":
+                    continue
+                text = getattr(part, "refusal", None) or getattr(part, "text", None)
+                if text:
+                    parts.append(text)
+        return "".join(parts)
 
     @staticmethod
     def _fold_responses_tool_call(event, tool_calls_acc: Dict[str, dict]) -> None:

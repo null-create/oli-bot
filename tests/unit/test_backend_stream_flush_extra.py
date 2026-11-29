@@ -40,8 +40,10 @@ class _AsyncChunkIter:
 class _OllamaAsyncClient:
     def __init__(self, chunks):
         self._chunks = chunks
+        self.calls = []
 
-    async def chat(self, **_kwargs):
+    async def chat(self, **kwargs):
+        self.calls.append(kwargs)
         return _AsyncChunkIter(self._chunks)
 
 
@@ -121,6 +123,46 @@ async def test_ollama_stream_reraises_on_backend_failure():
     b.client = _BoomClient()
     with pytest.raises(RuntimeError, match="upstream down"):
         [ev async for ev in b.stream_generate([], tools=[])]
+
+
+@pytest.mark.asyncio
+async def test_ollama_stream_sends_num_ctx_and_merges_split_tool_calls():
+    chunks = [
+        _ollama_chunk(tool_calls=[_ollama_tool("do", {"a": 1})]),
+        _ollama_chunk(tool_calls=[_ollama_tool("do", {"b": 2})]),
+    ]
+    b = _make_ollama(chunks)
+    b.n_ctx = 12345
+    events = [ev async for ev in b.stream_generate([], tools=[])]
+
+    assert b.client.calls[0]["options"]["num_ctx"] == 12345
+    tcs = [e for e in events if isinstance(e, ToolCallChunk)]
+    assert len(tcs) == 1
+    assert len(tcs[0].tool_calls) == 1
+    assert tcs[0].tool_calls[0].parameters == {"a": 1, "b": 2}
+
+
+@pytest.mark.asyncio
+async def test_ollama_generate_uses_num_ctx_not_legacy_n_ctx():
+    class _ResponseClient:
+        def __init__(self):
+            self.calls = []
+
+        async def chat(self, **kwargs):
+            self.calls.append(kwargs)
+            return SimpleNamespace(
+                message=SimpleNamespace(content="ok", tool_calls=None),
+                prompt_eval_count=1,
+                eval_count=1,
+            )
+
+    b = OllamaBackend(model="ollama-fake", base_url="http://x", ctx_size=4321)
+    b.client = _ResponseClient()
+    await b.generate(None, [], tools=[], max_tokens=16)
+
+    options = b.client.calls[0]["options"]
+    assert options["num_ctx"] == 4321
+    assert "n_ctx" not in options
 
 
 # =============================================================================

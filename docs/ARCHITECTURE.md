@@ -193,7 +193,11 @@ sequenceDiagram
 `UsageEvent` remains the cumulative billed total for the run (persisted in
 session JSON and returned by the REST API); `TokenCount` is the live context
 size (rendered in the TUI status bar and relayed as `token_count` WebSocket
-frames).
+frames). `UsageChunk` is the terminal stream event — the agent stops waiting
+for the provider to close the socket once it arrives. A round that emits no
+answer (neither text nor a tool call) is retried once, then surfaced as an
+explicit empty-response `Error` instead of a misleading backend-availability
+message.
 
 ---
 

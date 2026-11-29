@@ -19,11 +19,14 @@ from oli_bot.models import (
     Message,
     StreamChunk,
     TextChunk,
+    ThinkingChunk,
     TokenCount,
     ToolCall,
     ToolCallChunk,
     ToolCallExecuting,
     ToolCallResult,
+    Usage,
+    UsageChunk,
 )
 
 # --------------------------------------------------------------------------- #
@@ -102,6 +105,46 @@ class _RaisingStub:
     async def stream_generate(self, messages, tools=None, max_tokens=None):
         raise self._exc
         yield  # pragma: no cover — makes this an async generator
+
+
+class _EmptyThenTextStub:
+    """First stream is blank; the retry produces an answer."""
+
+    def __init__(self):
+        self.model = "stub"
+        self.calls = 0
+
+    async def stream_generate(self, messages, tools=None, max_tokens=None):
+        self.calls += 1
+        if self.calls == 1:
+            yield UsageChunk(Usage(prompt_tokens=5, completion_tokens=0))
+            return
+        yield TextChunk("recovered")
+
+
+class _AlwaysEmptyStub:
+    """Backend responds cleanly but never produces text or tool calls."""
+
+    def __init__(self, *, thinking=False):
+        self.model = "stub"
+        self.calls = 0
+        self._thinking = thinking
+
+    async def stream_generate(self, messages, tools=None, max_tokens=None):
+        self.calls += 1
+        if self._thinking:
+            yield ThinkingChunk("thinking only")
+        yield UsageChunk(Usage(prompt_tokens=5, completion_tokens=0))
+
+
+class _TextThenHangStub:
+    """Emits one answer chunk, then stalls before the terminal event."""
+
+    model = "stub"
+
+    async def stream_generate(self, messages, tools=None, max_tokens=None):
+        yield TextChunk("partial")
+        await asyncio.sleep(10)
 
 
 class _StubMCP:
@@ -590,6 +633,92 @@ async def test_backend_no_tool_support_error_produces_actionable_message():
     assert "does not support tool calling" in err.message
     assert "/mode chat" in err.message
     assert "stub" in err.message  # model name from backend.model
+
+
+@pytest.mark.asyncio
+async def test_empty_stream_is_retried_once_then_recovers():
+    backend = _EmptyThenTextStub()
+    events = await _run(_agent(backend), [Message(role="user", content="hi")])
+
+    assert backend.calls == 2
+    assert not any(isinstance(e, Error) for e in events)
+    done = next(e for e in events if isinstance(e, Done))
+    assert done.full_text == "recovered"
+
+
+@pytest.mark.asyncio
+async def test_always_empty_stream_yields_actionable_error_not_backend_health_guess():
+    backend = _AlwaysEmptyStub()
+    messages = [Message(role="user", content="hi")]
+    events = await _run(_agent(backend), messages)
+
+    assert backend.calls == 2  # one bounded retry
+    err = next(e for e in events if isinstance(e, Error))
+    assert "empty response" in err.message.lower()
+    assert "backend is reachable" in err.message
+    assert "backend running" not in err.message
+    done = next(e for e in events if isinstance(e, Done))
+    assert done.full_text == ""
+    # Error text must never enter history.
+    assert [m.role for m in messages] == ["user"]
+
+
+@pytest.mark.asyncio
+async def test_empty_stream_with_single_tool_iteration_still_terminates():
+    backend = _AlwaysEmptyStub()
+    events = await _run(
+        _agent(
+            backend,
+            config=AppConfig(_env_file=None, max_tool_iterations=1),
+        ),
+        [Message(role="user", content="hi")],
+    )
+
+    assert any(isinstance(e, Error) for e in events)
+    assert any(isinstance(e, Done) for e in events)
+    assert backend.calls == 2  # tool-loop attempt + recovery final stream
+
+
+@pytest.mark.asyncio
+async def test_thinking_and_usage_only_stream_counts_as_empty_response():
+    backend = _AlwaysEmptyStub(thinking=True)
+    events = await _run(_agent(backend), [Message(role="user", content="hi")])
+
+    err = next(e for e in events if isinstance(e, Error))
+    assert "empty response" in err.message.lower()
+    assert any(isinstance(e, ThinkingChunk) for e in events)
+
+
+@pytest.mark.asyncio
+async def test_text_then_stall_finalizes_with_collected_answer():
+    a = _agent(
+        _TextThenHangStub(),
+        config=AppConfig(
+            _env_file=None,
+            max_tool_iterations=3,
+            stream_timeout=0.05,
+            first_chunk_timeout=1.0,
+        ),
+    )
+    events = await _run(a, [Message(role="user", content="hi")])
+
+    assert not any(isinstance(e, Error) for e in events)
+    done = next(e for e in events if isinstance(e, Done))
+    assert done.full_text == "partial"
+
+
+@pytest.mark.asyncio
+async def test_chat_mode_empty_final_stream_does_not_fabricate_summary():
+    events = await _run(
+        _agent(_AlwaysEmptyStub(), mode="chat"),
+        [Message(role="user", content="hi")],
+    )
+
+    err = next(e for e in events if isinstance(e, Error))
+    assert "empty response" in err.message.lower()
+    assert "did not produce a final summary" not in err.message
+    done = next(e for e in events if isinstance(e, Done))
+    assert done.full_text == ""
 
 
 @pytest.mark.asyncio
