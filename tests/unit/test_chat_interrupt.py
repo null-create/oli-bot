@@ -1,9 +1,12 @@
 """Tests for the TUI Ctrl+I interrupt rollback logic.
 
 The full Textual interaction is exercised manually; these tests pin the
-rollback guard and the "is a response active?" check, which are the parts a
-mistake would silently corrupt history with.
+rollback guard, the "is a response active?" check, and the key bindings, which
+are the parts a mistake would silently corrupt history or override.
 """
+
+from textual.app import App, ComposeResult
+from textual.widgets import Input
 
 from oli_bot.chat import OliBot
 from oli_bot.models import Message
@@ -83,3 +86,66 @@ def test_response_active_reads_worker_and_agent_flag():
 
     bot.agent._generating = True
     assert bot._response_active() is True
+
+
+def test_bindings_use_ctrl_c_for_copy_not_ctrl_y():
+    merged = {
+        key: [binding.action for binding in bindings]
+        for key, bindings in OliBot._merged_bindings.key_to_bindings.items()
+    }
+    assert merged["ctrl+c"] == ["copy_last_message"]
+    assert "ctrl+y" not in merged
+
+
+class _KeyEvent:
+    def __init__(self, key: str) -> None:
+        self.key = key
+        self.stopped = False
+        self.default_prevented = False
+
+    def stop(self) -> None:
+        self.stopped = True
+
+    def prevent_default(self) -> None:
+        self.default_prevented = True
+
+
+def test_on_key_interrupts_only_on_ctrl_i():
+    bot = object.__new__(OliBot)
+    bot._command_matches = []
+    bot._response_active = lambda: True
+    calls: list[str] = []
+    bot.action_interrupt = lambda: calls.append("interrupt")
+
+    for key in ("escape", "tab"):
+        event = _KeyEvent(key)
+        bot.on_key(event)
+        assert calls == []
+        assert not event.stopped and not event.default_prevented
+
+    event = _KeyEvent("ctrl+i")
+    bot.on_key(event)
+    assert calls == ["interrupt"]
+    assert event.stopped and event.default_prevented
+
+
+class _CopyHost(App):
+    BINDINGS = [b for b in OliBot.BINDINGS if b[0] == "ctrl+c"]
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.calls: list[str] = []
+
+    def compose(self) -> ComposeResult:
+        yield Input(id="chat-input")
+
+    def action_copy_last_message(self) -> None:
+        self.calls.append("copy")
+
+
+async def test_ctrl_c_binding_copies_last_message_with_input_focused():
+    app = _CopyHost()
+    async with app.run_test() as pilot:
+        app.query_one("#chat-input").focus()
+        await pilot.press("ctrl+c")
+        assert app.calls == ["copy"]
