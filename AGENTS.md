@@ -206,4 +206,4 @@ can never be picked up.
 
 ## Commands (in-app)
 
-`/help`, `/models [name]`, `/model large|small`, `/model set-large|set-small <name>`, `/config`, `/context`, `/servers add|list|remove|default|switch|use-model`, `/mcp add|list|remove`, `/mode [ask|agent|chat|plan]`, `/profile list|load|create`, `/sessions [list|switch|delete|rename|purge]`, `/workspace list|set|unset`, `/offline`, `/dry-run`, `/voice`, `/clear`, `/home`, `Ctrl+I` (interrupt), `Ctrl+Q`, `Ctrl+L`, `Ctrl+Y`
+`/help`, `/models [name]`, `/model large|small`, `/model set-large|set-small <name>`, `/config`, `/context`, `/servers add|list|remove|default|switch|use-model`, `/mcp add|list|remove`, `/mode [ask|agent|chat|plan]`, `/profile list|load|create`, `/sessions [list|switch|delete|rename|purge]`, `/workspace list|set|unset`, `/offline`, `/dry-run`, `/voice`, `/clear`, `/home`, `Ctrl+I` (interrupt), `Ctrl+Q`, `Ctrl+L`, `Ctrl+C`

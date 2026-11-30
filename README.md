@@ -124,7 +124,7 @@ can pick up where you left off.
 | `/voice`                                                 | Toggle voice mode (mic → STT → LLM → TTS)                                                |
 | `/clear`                                                 | Clear the conversation                                                                   |
 | `/home`                                                  | Return to the home screen                                                                |
-| `Ctrl+Q` / `Ctrl+L` / `Ctrl+Y`                           | Quit / Clear / Copy last message                                                         |
+| `Ctrl+Q` / `Ctrl+L` / `Ctrl+C`                           | Quit / Clear / Copy last message                                                         |
 | `Ctrl+I` (or `Esc` while generating)                      | Interrupt the current response; the prompt is restored to the input box                  |
 
 ## Interrupting a response
