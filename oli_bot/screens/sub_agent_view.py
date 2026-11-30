@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from collections import deque
 
 from rich.console import Group
 from rich.markdown import Markdown
@@ -86,7 +87,10 @@ class SubAgentViewScreen(ModalScreen[None]):
         self._think_inner: Static | None = None
         self._response_widget: Static | None = None
         self._tools_container: Vertical | None = None
-        self._tool_widgets: dict[str, Static] = {}
+        # A sub-agent can call the same tool several times. Keep a FIFO per
+        # tool name so each ToolCallResult updates the matching (oldest still
+        # pending) widget instead of overwriting the previous entry.
+        self._tool_widgets: dict[str, deque[Static]] = {}
         self._timer = None
 
     def compose(self) -> ComposeResult:
@@ -206,13 +210,14 @@ class SubAgentViewScreen(ModalScreen[None]):
         widget._tool_base = base
         if self._tools_container is not None:
             self._tools_container.mount(widget)
-        self._tool_widgets[event.name] = widget
+        self._tool_widgets.setdefault(event.name, deque()).append(widget)
         self._scroll_end()
 
     def _add_tool_result(self, event: ToolCallResult) -> None:
-        widget = self._tool_widgets.get(event.name)
-        if widget is None:
+        pending = self._tool_widgets.get(event.name)
+        if not pending:
             return
+        widget = pending.popleft()
         is_error = str(event.result).lstrip().startswith("Error")
         icon = "[red]\u2717[/red]" if is_error else "[green]\u2713[/green]"
         base = getattr(widget, "_tool_base", f"[bold]{event.name}[/bold]")
