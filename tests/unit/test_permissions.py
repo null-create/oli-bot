@@ -78,6 +78,27 @@ def test_sensitive_file_in_workspace_requires_permission(tmp_path):
     )
 
 
+def test_compare_both_targets_require_read_permission(tmp_path):
+    s = Session(workspace=tmp_path)
+    safe = tmp_path / "safe.txt"
+    sensitive = tmp_path / ".env"
+    outside = tmp_path.parent / "outside.txt"
+
+    assert s.needs_permission("compare", {"target_a": str(safe), "target_b": str(safe)}) is None
+    assert (
+        s.needs_permission(
+            "compare", {"target_a": str(safe), "target_b": str(sensitive)}
+        )
+        == SCOPE_WORKSPACE_SENSITIVE
+    )
+    assert (
+        s.needs_permission(
+            "compare", {"target_a": str(safe), "target_b": str(outside)}
+        )
+        == SCOPE_READ_OUTSIDE
+    )
+
+
 def test_glob_for_secrets_requires_permission(tmp_path):
     s = Session(workspace=tmp_path)
     assert (
