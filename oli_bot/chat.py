@@ -782,7 +782,7 @@ class OliBot(App):
         status.add_column(justify="right")
         hints = (
             "[dim]^Q[/dim] quit   [dim]^I[/dim] interrupt   "
-            "[dim]^L[/dim] clear   [dim]^Y[/dim] copy"
+            "[dim]^L[/dim] clear   [dim]^C[/dim] copy"
         )
         info = (
             f"{self._status_badges()}  {model_part} "
@@ -844,14 +844,12 @@ class OliBot(App):
             self._accept_command_suggestion(self._command_matches[idx])
 
     def on_key(self, event: events.Key) -> None:
-        # Ctrl+I is delivered as "tab" by terminals that cannot distinguish
-        # the two (and Textual aliases it), so accept both while generating.
-        # Escape is the universal fallback. Autocomplete owns Tab/Escape when
-        # its suggestion list is visible.
+        # Ctrl+I is the only interrupt key. Escape stays available to modals
+        # and autocomplete, and Tab stays reserved for autocomplete.
         if (
             not self._command_matches
             and self._response_active()
-            and event.key in ("ctrl+i", "tab", "escape")
+            and event.key == "ctrl+i"
         ):
             self.action_interrupt()
             event.stop()
@@ -962,7 +960,7 @@ class OliBot(App):
                 "  [bold]Ctrl+Q[/bold]                 — quit\n"
                 "  [bold]Ctrl+I[/bold]                 — interrupt the current response\n"
                 "  [bold]Ctrl+L[/bold]                 — clear\n"
-                "  [bold]Ctrl+C[/bold]                 — copy last message",
+                "  [bold]Ctrl+C[/bold]                 — copy the last message",
             )
         elif cmd == "/clear":
             self.action_clear_chat()
@@ -2810,6 +2808,10 @@ class OliBot(App):
                             # history-safety sentinel after every error path
                             # in agent.py; showing this message in that case
                             # would silently overwrite the real error text.
+                            # Agent-level empty-stream retries and the explicit
+                            # "empty response" Error event should normally make
+                            # this branch unreachable — keep it as an honest
+                            # last resort rather than blaming backend health.
                             try:
                                 ts_display = (
                                     self._format_timestamp(assistant_ts)
@@ -2821,7 +2823,7 @@ class OliBot(App):
                                     title += f" [dim]· {ts_display}[/dim]"
                                 msg_widget.update(
                                     self._flat(
-                                        "[red]No response received. Is the backend running and the model available?[/red]",
+                                        "[red]The model returned no answer and reported no error. Try again, switch models, or check the log for details.[/red]",
                                         title,
                                     )
                                 )

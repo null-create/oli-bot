@@ -22,6 +22,8 @@ from .base import (
     TEMPERATURE,
     ModelBackend,
     StreamEvent,
+    backend_http_timeout,
+    call_with_retries,
     estimate_tokens,
 )
 from .messages import _format_messages, _format_tools
@@ -31,8 +33,8 @@ logger = logging.getLogger(__name__)
 
 
 class OllamaBackend(ModelBackend):
-    # Class-level default so instances built via `__new__` (unit-test stubs
-    # that inject a bare client mock) still expose a context window size.
+    # Class default keeps ``__new__``-built test stubs working without a full
+    # constructor while still letting ``__init__``/factory override it.
     n_ctx: int = 8192
 
     def __init__(
@@ -42,13 +44,13 @@ class OllamaBackend(ModelBackend):
         base_url: str = "http://localhost:11434",
     ):
         self.model = model
-        self.client = OllamaAsyncClient(host=base_url)
+        self.client = OllamaAsyncClient(host=base_url, timeout=backend_http_timeout())
         self.base_url = base_url
         self.n_ctx = ctx_size
 
     def set_base_url(self, url: str) -> None:
         self.base_url = url
-        self.client = OllamaAsyncClient(host=url)
+        self.client = OllamaAsyncClient(host=url, timeout=backend_http_timeout())
 
     async def generate(
         self,
@@ -73,13 +75,15 @@ class OllamaBackend(ModelBackend):
                 "options": {
                     "num_predict": max_tokens,
                     "temperature": temperature,
-                    "n_ctx": self.n_ctx,
+                    "num_ctx": self.n_ctx,
                 },
             }
             if tools:
                 kwargs["tools"] = _format_tools(tools)
 
-            response: OllamaChatResponse = await self.client.chat(**kwargs)
+            response: OllamaChatResponse = await call_with_retries(
+                self.client.chat, **kwargs
+            )
 
             tool_calls = []
             if response.message.tool_calls:
@@ -138,28 +142,32 @@ class OllamaBackend(ModelBackend):
                 "options": {
                     "num_predict": max_tokens or MAX_TOKENS,
                     "temperature": TEMPERATURE,
-                    "n_ctx": self.n_ctx,
+                    "num_ctx": self.n_ctx,
                 },
                 "stream": True,
             }
             if tools:
                 kwargs["tools"] = _format_tools(tools)
-            stream = await self.client.chat(**kwargs)
+            stream = await call_with_retries(self.client.chat, **kwargs)
             yielded = False
             parser = _StreamingThinkParser()
             streamed_text = ""
             prompt_eval = None
             eval_count = None
+            done_reason = None
+            tool_calls_acc: Dict[int, dict] = {}
             async for chunk in stream:
                 if getattr(chunk, "prompt_eval_count", None) is not None:
                     prompt_eval = chunk.prompt_eval_count
                 if getattr(chunk, "eval_count", None) is not None:
                     eval_count = chunk.eval_count
+                if getattr(chunk, "done_reason", None):
+                    done_reason = chunk.done_reason
                 thinking_field = getattr(chunk.message, "thinking", None)
                 if thinking_field:
                     yield ThinkingChunk(thinking_field)
-                    yielded = True
                 if chunk.message.content:
+                    yielded = True
                     streamed_text += chunk.message.content
                     for kind, text in parser.feed(chunk.message.content):
                         if text:
@@ -168,29 +176,52 @@ class OllamaBackend(ModelBackend):
                                 if kind == "thinking"
                                 else TextChunk(text)
                             )
-                            yielded = True
                 if chunk.message.tool_calls:
-                    tool_calls = []
-                    for i, tc in enumerate(chunk.message.tool_calls):
-                        logger.debug(
-                            "Ollama raw tool call: name=%s arguments=%s",
-                            tc.function.name,
-                            dict(tc.function.arguments),
-                        )
-                        tool_calls.append(
-                            ToolCall(
-                                id=f"call_{i}",
-                                name=tc.function.name,
-                                description="",
-                                parameters=dict(tc.function.arguments),
-                            )
-                        )
-                    yield ToolCallChunk(tool_calls)
                     yielded = True
+                    for i, tc in enumerate(chunk.message.tool_calls):
+                        raw_args = getattr(tc.function, "arguments", {}) or {}
+                        if isinstance(raw_args, str):
+                            try:
+                                raw_args = json.loads(raw_args)
+                            except json.JSONDecodeError:
+                                logger.warning(
+                                    "Ollama tool-call arguments were not JSON: %r",
+                                    raw_args,
+                                )
+                                raw_args = {}
+                        if not isinstance(raw_args, dict):
+                            logger.warning(
+                                "Ollama tool-call arguments were not a mapping: %r",
+                                raw_args,
+                            )
+                            raw_args = {}
+                        entry = tool_calls_acc.setdefault(
+                            i, {"name": "", "arguments": {}}
+                        )
+                        if getattr(tc.function, "name", None):
+                            entry["name"] = tc.function.name
+                        entry["arguments"].update(raw_args)
             for kind, text in parser.flush():
                 if text:
                     yield ThinkingChunk(text) if kind == "thinking" else TextChunk(text)
-                    yielded = True
+            if tool_calls_acc:
+                tool_calls = [
+                    ToolCall(
+                        id=f"call_{i}",
+                        name=data["name"],
+                        description="",
+                        parameters=data["arguments"],
+                    )
+                    for i, data in tool_calls_acc.items()
+                ]
+                for tc in tool_calls:
+                    logger.debug(
+                        "Ollama assembled tool call: id=%s name=%s parameters=%s",
+                        tc.id,
+                        tc.name,
+                        tc.parameters,
+                    )
+                yield ToolCallChunk(tool_calls)
             if prompt_eval is not None and eval_count is not None:
                 usage = Usage(prompt_tokens=prompt_eval, completion_tokens=eval_count)
             else:
@@ -204,8 +235,10 @@ class OllamaBackend(ModelBackend):
             yield UsageChunk(usage)
             if not yielded:
                 logger.warning(
-                    "Ollama stream completed with no content or tool calls (model=%s)",
+                    "Ollama stream completed with no content or tool calls "
+                    "(model=%s, done_reason=%s)",
                     self.model,
+                    done_reason,
                 )
         except Exception as e:
             logger.exception(

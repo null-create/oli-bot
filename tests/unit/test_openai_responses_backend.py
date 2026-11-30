@@ -330,6 +330,63 @@ async def test_stream_reraises_on_backend_failure():
         [e async for e in b.stream_generate([], tools=[])]
 
 
+@pytest.mark.asyncio
+async def test_stream_uses_completed_output_when_no_text_deltas_arrive():
+    """Batched SSE providers deliver content only on ``response.completed``."""
+    event = _event(
+        "response.completed",
+        response=SimpleNamespace(
+            status="completed",
+            output=[
+                _resp_message(text="batched answer"),
+                _resp_function_call(),
+            ],
+            usage=SimpleNamespace(input_tokens=3, output_tokens=2),
+        ),
+    )
+    b, _ = _make_backend(stream=True, responses=[event])
+    out = [e async for e in b.stream_generate([], tools=[])]
+
+    assert "".join(e.text for e in out if isinstance(e, TextChunk)) == "batched answer"
+    tcs = [e for e in out if isinstance(e, ToolCallChunk)]
+    assert len(tcs) == 1
+    assert tcs[0].tool_calls[0].name == "do"
+
+
+@pytest.mark.asyncio
+async def test_stream_raises_on_incomplete_empty_response():
+    event = _event(
+        "response.completed",
+        response=SimpleNamespace(
+            status="incomplete",
+            output=[],
+            usage=SimpleNamespace(input_tokens=3, output_tokens=0),
+        ),
+    )
+    b, _ = _make_backend(stream=True, responses=[event])
+    with pytest.raises(RuntimeError, match="incomplete"):
+        [e async for e in b.stream_generate([], tools=[])]
+
+
+@pytest.mark.asyncio
+async def test_stream_raises_on_refusal_only_response():
+    refusal = SimpleNamespace(
+        type="message",
+        content=[SimpleNamespace(type="refusal", refusal="I can't help with that")],
+    )
+    event = _event(
+        "response.completed",
+        response=SimpleNamespace(
+            status="completed",
+            output=[refusal],
+            usage=SimpleNamespace(input_tokens=3, output_tokens=1),
+        ),
+    )
+    b, _ = _make_backend(stream=True, responses=[event])
+    with pytest.raises(RuntimeError, match="refusal only"):
+        [e async for e in b.stream_generate([], tools=[])]
+
+
 # --------------------------------------------------------------------------- #
 # Converters                                                                  #
 # --------------------------------------------------------------------------- #

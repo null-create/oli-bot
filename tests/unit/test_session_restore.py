@@ -21,9 +21,7 @@ from oli_bot.chat import OliBot, _history_entries
 from oli_bot.models import Message
 
 # Source-code tool results routinely look like this and break Rich markup.
-POISON = (
-    '"""mod"""\ncolor = "#fff"\nrender = f"[{color}]x[/{color}]"  # markup trap\n'
-)
+POISON = '"""mod"""\ncolor = "#fff"\nrender = f"[{color}]x[/{color}]"  # markup trap\n'
 
 
 def _tool_session() -> list[Message]:

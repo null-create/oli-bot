@@ -7,7 +7,17 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from .errors import register_exception_handlers
-from .routers import agents, chat, config, health, mcp, profiles, sessions, workspace, ws
+from .routers import (
+    agents,
+    chat,
+    config,
+    health,
+    mcp,
+    profiles,
+    sessions,
+    workspace,
+    ws,
+)
 
 logger = logging.getLogger(__name__)
 

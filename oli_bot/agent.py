@@ -152,6 +152,22 @@ def _token_count_event(tracker: ContextTokenTracker, phase: str) -> TokenCount:
     )
 
 
+# A successful HTTP round trip can still yield a blank stream (reasoning-only
+# output, an output-token limit, a provider hiccup). One bounded retry recovers
+# the transient cases; a second blank round is an actionable model error, not
+# evidence that the backend is down.
+EMPTY_RESPONSE_RETRIES = 1
+
+
+def _empty_response_error(model: Optional[str]) -> Error:
+    name = model or "the selected model"
+    return Error(
+        f"Model '{name}' returned an empty response (no text or tool calls). "
+        "The backend is reachable; retry the request, try a different model, "
+        "or check max_tokens/context limits if this persists."
+    )
+
+
 class Agent:
     def __init__(
         self,
@@ -343,6 +359,7 @@ class Agent:
     ) -> AsyncIterator[AgentEvent]:
         run_usage = Usage()
         activity = TurnActivity()
+        empty_response_retried = 0
         for _ in range(self.config.max_tool_iterations):
             stream = self.backend.stream_generate(
                 messages,
@@ -355,12 +372,12 @@ class Agent:
             pending_images: List = []
             pending_caption: str = ""
             thinking_open = False
+            saw_answer = False
             try:
-                # Use a longer deadline for the very first chunk: large
-                # accumulated contexts (many tool-call rounds) legitimately
-                # take longer to start streaming than the inter-token gap.
-                # Subsequent chunks revert to the tighter stream_timeout so
-                # a mid-generation stall is still detected promptly.
+                # Keep the generous first-chunk deadline until real answer
+                # data arrives. Thinking deltas and trailing usage chunks do
+                # not end the grace period: long reasoning bursts are normal
+                # in tool-heavy rounds.
                 _first_chunk = True
                 while True:
                     timeout = (
@@ -375,8 +392,10 @@ class Agent:
                         )
                     except StopAsyncIteration:
                         break
-                    _first_chunk = False
                     if isinstance(event, TextChunk):
+                        if event.text:
+                            saw_answer = True
+                            _first_chunk = False
                         activity.close_thinking_segment()
                         full_response += event.text
                         tracker.add_inflight(event.text)
@@ -397,7 +416,13 @@ class Agent:
                             event.usage.estimated,
                         )
                         yield _token_count_event(tracker, "round")
+                        # UsageChunk is terminal for every shipped backend;
+                        # don't wait for the provider to close the SSE socket.
+                        break
                     elif isinstance(event, ToolCallChunk):
+                        if event.tool_calls:
+                            saw_answer = True
+                            _first_chunk = False
                         activity.close_thinking_segment()
                         tool_calls = event.tool_calls
                         for tc in tool_calls:
@@ -433,21 +458,30 @@ class Agent:
                                 )
                             yield _token_count_event(tracker, "thinking")
             except asyncio.TimeoutError:
-                which = "first chunk" if _first_chunk else "inter-chunk gap"
+                which = "first answer chunk" if _first_chunk else "inter-chunk gap"
                 deadline = (
                     self.config.first_chunk_timeout
                     if _first_chunk
                     else self.config.stream_timeout
                 )
-                err_text = (
-                    f"Response timed out waiting for {which} "
-                    f"(no data for {deadline:.0f} seconds)"
-                )
-                yield Error(err_text)
-                # Emit an empty Done so the UI layer's "skip empty assistant
-                # append" branch fires and error text never poisons history.
-                yield Done(full_text="", activity=activity.to_dict())
-                return
+                if saw_answer:
+                    # The provider answered but stalled before closing/usage.
+                    # Keep what we already have instead of throwing it away.
+                    logger.warning(
+                        "Stream timed out waiting for %s after answer data; "
+                        "finalizing with collected output",
+                        which,
+                    )
+                else:
+                    err_text = (
+                        f"Response timed out waiting for {which} "
+                        f"(no data for {deadline:.0f} seconds)"
+                    )
+                    yield Error(err_text)
+                    # Emit an empty Done so the UI layer's "skip empty assistant
+                    # append" branch fires and error text never poisons history.
+                    yield Done(full_text="", activity=activity.to_dict())
+                    return
             except Exception as e:
                 msg = str(e)
                 if "does not support tools" in msg:
@@ -467,8 +501,20 @@ class Agent:
                 # timeout, error, or normal completion.
                 try:
                     await stream.aclose()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Failed to close backend stream: %s", exc)
+
+            if not tool_calls and not full_response.strip():
+                if empty_response_retried < EMPTY_RESPONSE_RETRIES:
+                    empty_response_retried += 1
+                    logger.warning(
+                        "Empty response from model '%s'; retrying once",
+                        self.backend.model,
+                    )
+                    continue
+                yield _empty_response_error(self.backend.model)
+                yield Done(full_text="", activity=activity.to_dict())
+                return
 
             if not tool_calls:
                 if run_usage.total_tokens:
@@ -648,13 +694,15 @@ class Agent:
         tracker: Optional[ContextTokenTracker] = None,
     ) -> AsyncIterator[AgentEvent]:
         full_response = ""
-        errored = False
+        error_text: Optional[str] = None
         usage = Usage()
         stream = None
         activity = TurnActivity()
         if tracker is None:
             tracker = ContextTokenTracker(messages, self.backend.model)
         thinking_open = False
+        saw_answer = False
+        _first_chunk = True
         try:
             # Forward tools so backends that require a matching tool schema
             # for any toolUse/toolResult blocks in history (e.g. Bedrock via
@@ -663,7 +711,6 @@ class Agent:
             stream = self.backend.stream_generate(
                 messages, tools=tools, max_tokens=self.config.max_tokens
             )
-            _first_chunk = True
             while True:
                 timeout = (
                     self.config.first_chunk_timeout
@@ -674,8 +721,10 @@ class Agent:
                     event = await asyncio.wait_for(stream.__anext__(), timeout=timeout)
                 except StopAsyncIteration:
                     break
-                _first_chunk = False
                 if isinstance(event, TextChunk):
+                    if event.text:
+                        saw_answer = True
+                        _first_chunk = False
                     activity.close_thinking_segment()
                     full_response += event.text
                     tracker.add_inflight(event.text)
@@ -696,43 +745,53 @@ class Agent:
                         event.usage.estimated,
                     )
                     yield _token_count_event(tracker, "round")
+                    # Terminal event: no need to wait for the socket to close.
+                    break
         except asyncio.TimeoutError:
-            which = "first chunk" if _first_chunk else "inter-chunk gap"
+            which = "first answer chunk" if _first_chunk else "inter-chunk gap"
             deadline = (
                 self.config.first_chunk_timeout
                 if _first_chunk
                 else self.config.stream_timeout
             )
-            err_text = (
-                f"Response timed out waiting for {which} "
-                f"(no data for {deadline:.0f} seconds)"
-            )
-            errored = True
-            yield Error(err_text)
+            if saw_answer:
+                logger.warning(
+                    "Final stream timed out waiting for %s after answer data; "
+                    "finalizing with collected output",
+                    which,
+                )
+            else:
+                error_text = (
+                    f"Response timed out waiting for {which} "
+                    f"(no data for {deadline:.0f} seconds)"
+                )
+                yield Error(error_text)
         except Exception as e:
-            err_text = f"Error: {e}"
+            error_text = f"Error: {e}"
             logger.exception("Streaming failed: %s", e)
-            errored = True
-            yield Error(err_text)
+            yield Error(error_text)
         finally:
             # Release backend stream resources (sockets, background tasks)
             # regardless of whether we exited via success, timeout, or error.
             if stream is not None:
                 try:
                     await stream.aclose()
-                except Exception:
-                    pass
-            if errored:
-                # Keep error text out of persisted history; the Error event
-                # already drove the red UI panel.
-                yield Done(full_text="", activity=activity.to_dict())
-            else:
-                if not full_response:
-                    full_response = "The model completed all tool calls but did not produce a final summary."
-                if usage.total_tokens:
-                    yield UsageEvent(usage=usage)
-                yield _token_count_event(tracker, "final")
-                yield Done(full_text=full_response, activity=activity.to_dict())
+                except Exception as exc:
+                    logger.debug("Failed to close backend stream: %s", exc)
+
+        if error_text:
+            # Keep error text out of persisted history; the Error event
+            # already drove the red UI panel.
+            yield Done(full_text="", activity=activity.to_dict())
+            return
+        if not full_response.strip():
+            yield _empty_response_error(self.backend.model)
+            yield Done(full_text="", activity=activity.to_dict())
+            return
+        if usage.total_tokens:
+            yield UsageEvent(usage=usage)
+        yield _token_count_event(tracker, "final")
+        yield Done(full_text=full_response, activity=activity.to_dict())
 
 
 def _expand_env(
