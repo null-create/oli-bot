@@ -41,7 +41,7 @@ def _build_agent(config: AppConfig, mode: str, profile: str) -> Agent:
     """Construct the shared Agent harness exactly like ``chat.py`` does,
     minus the Textual TUI."""
     url = config.ollama_base_url
-    backend = create_model_backend(url, config.backend, None)
+    backend = create_model_backend(url, config.backend, None, config=config)
     _select_model(config, backend)
 
     cwd = Path.cwd()
