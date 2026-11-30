@@ -307,16 +307,25 @@ class BuiltinToolManager:
             return f"Error: {decision.reason}"
 
         if decision.outcome == "prompt":
-            if confirm_callback is not None:
-                user = await confirm_callback(decision.description)
-                match user:
-                    case "once":
-                        pass
-                    case "session":
-                        if self._session is not None and decision.scope is not None:
-                            self._session.grant(decision.scope, session=True)
-                    case _:
-                        return "Error: Permission denied by user"
+            # Match MCPClientManager's external-tool behaviour: without an
+            # interactive channel a required prompt must deny, never silently
+            # approve. All production callers pass an explicit callback (the
+            # TUI prompts, REST auto-approves via _api_confirm, WS uses the
+            # PermissionBroker).
+            if confirm_callback is None:
+                return (
+                    "Error: Permission prompt required but no "
+                    "confirm_callback was provided"
+                )
+            user = await confirm_callback(decision.description)
+            match user:
+                case "once":
+                    pass
+                case "session":
+                    if self._session is not None and decision.scope is not None:
+                        self._session.grant(decision.scope, session=True)
+                case _:
+                    return "Error: Permission denied by user"
             # Re-run with the session gate skipped so we don't prompt again.
             decision = self._gate.evaluate(
                 name,

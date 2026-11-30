@@ -41,10 +41,10 @@ _FETCH_TEXTUAL_TYPES = (
 _ALLOWED_URL_SCHEMES: frozenset[str] = frozenset({"http", "https"})
 _MAX_REDIRECTS = 5
 
-# Disable SSL verification for httpx requests to avoid issues with self-signed certificates.
+# TLS verification stays enabled: disabling it globally made every "public"
+# fetch trivially interceptable. A custom context is kept only so callers that
+# need the legacy object still import cleanly.
 ctx = ssl.create_default_context()
-ctx.check_hostname = False
-ctx.verify_mode = ssl.CERT_NONE
 
 
 async def _ssrf_safe_request(
@@ -305,24 +305,28 @@ def register_tools(manager: BuiltinToolManager) -> None:
     )
 
 
-def _check_ssrf(url: str) -> str | None:
-    """Reject URLs whose scheme is not http(s) or whose resolved host is
-    loopback, link-local (incl. cloud metadata endpoints), private/RFC1918,
-    reserved, multicast, or otherwise unsafe. Returns an error string on
-    rejection, or None if the URL is safe to fetch.
+def _resolve_public_ips(host: str) -> tuple[str | None, list[str]]:
+    """Resolve ``host`` to public IPs, rejecting private/special ranges.
+
+    Returns ``(error, ips)``. The same resolution is used by both the guard
+    and the pinned transports below, so a DNS answer that flips between the
+    check and the connection (rebinding) cannot smuggle a request to a
+    private address.
     """
-    parsed = urlparse(url)
-    if not parsed.scheme or parsed.scheme.lower() not in _ALLOWED_URL_SCHEMES:
-        return f"Error: Only http(s) URLs are allowed (got: {parsed.scheme or 'none'})."
-    host = parsed.hostname
-    if not host:
-        return f"Error: URL has no host: {url}"
     try:
-        infos = socket.getaddrinfo(host, None)
-    except OSError as e:
-        return f"Error: DNS lookup failed for {host}: {e}"
-    for family, _, _, _, sockaddr in infos:
-        ip_str = sockaddr[0]
+        literal = ipaddress.ip_address(host.strip("[]"))
+    except ValueError:
+        literal = None
+    if literal is not None:
+        candidates = [str(literal)]
+    else:
+        try:
+            infos = socket.getaddrinfo(host, None)
+        except OSError as e:
+            return f"Error: DNS lookup failed for {host}: {e}", []
+        candidates = [sockaddr[0] for _, _, _, _, sockaddr in infos]
+    safe: list[str] = []
+    for ip_str in candidates:
         try:
             ip = ipaddress.ip_address(ip_str)
         except ValueError:
@@ -337,9 +341,78 @@ def _check_ssrf(url: str) -> str | None:
         ):
             return (
                 f"Error: Refusing to reach non-public address {ip_str} for {host} "
-                f"(SSRF protection)."
+                f"(SSRF protection).",
+                [],
             )
-    return None
+        safe.append(ip_str)
+    if not safe:
+        return f"Error: DNS lookup failed for {host}", []
+    return None, safe
+
+
+class _PinnedTransport(httpx.AsyncHTTPTransport):
+    """Connect to the SSRF-validated IP while keeping Host/SNI intact."""
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        host = request.url.host
+        error, ips = _resolve_public_ips(host) if host else ("Error: No host", [])
+        if error:
+            raise httpx.ConnectError(error)
+        assert host is not None
+        original = request.url
+        request.url = original.copy_with(host=ips[0])
+        port = original.port
+        default_port = 443 if original.scheme == "https" else 80
+        header_host = host if port in (None, default_port) else f"{host}:{port}"
+        request.headers["Host"] = header_host
+        request.extensions["sni_hostname"] = host
+        return await super().handle_async_request(request)
+
+
+class _PinnedSyncTransport(httpx.HTTPTransport):
+    """Synchronous counterpart of :class:`_PinnedTransport`."""
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        host = request.url.host
+        error, ips = _resolve_public_ips(host) if host else ("Error: No host", [])
+        if error:
+            raise httpx.ConnectError(error)
+        assert host is not None
+        original = request.url
+        request.url = original.copy_with(host=ips[0])
+        port = original.port
+        default_port = 443 if original.scheme == "https" else 80
+        header_host = host if port in (None, default_port) else f"{host}:{port}"
+        request.headers["Host"] = header_host
+        request.extensions["sni_hostname"] = host
+        return super().handle_request(request)
+
+
+def _safe_async_client(**kwargs: Any) -> httpx.AsyncClient:
+    kwargs.setdefault("transport", _PinnedTransport(verify=True))
+    kwargs.setdefault("follow_redirects", False)
+    return httpx.AsyncClient(**kwargs)
+
+
+def _safe_sync_client(**kwargs: Any) -> httpx.Client:
+    kwargs.setdefault("transport", _PinnedSyncTransport(verify=True))
+    kwargs.setdefault("follow_redirects", False)
+    return httpx.Client(**kwargs)
+
+
+def _check_ssrf(url: str) -> str | None:
+    """Reject URLs whose scheme is not http(s) or whose host resolves to a
+    loopback, link-local (incl. cloud metadata), private, reserved, multicast,
+    or otherwise non-public address.
+    """
+    parsed = urlparse(url)
+    if not parsed.scheme or parsed.scheme.lower() not in _ALLOWED_URL_SCHEMES:
+        return f"Error: Only http(s) URLs are allowed (got: {parsed.scheme or 'none'})."
+    host = parsed.hostname
+    if not host:
+        return f"Error: URL has no host: {url}"
+    error, _ = _resolve_public_ips(host)
+    return error
 
 
 def _websearch_handler(query: str, max_results: int = 50):
@@ -385,9 +458,7 @@ async def _fetch_handler(
 
     headers = {"User-Agent": random.choice(_FETCH_USER_AGENTS)}
     try:
-        async with httpx.AsyncClient(
-            timeout=_FETCH_TIMEOUT, follow_redirects=False, verify=ctx
-        ) as client:
+        async with _safe_async_client(timeout=_FETCH_TIMEOUT) as client:
             response, ssrf_err = await _ssrf_safe_request(
                 client, "get", url, headers=headers
             )
@@ -484,9 +555,7 @@ async def _download_file_handler(url: str, file_path: str):
 
     headers = {"User-Agent": random.choice(_FETCH_USER_AGENTS)}
     try:
-        async with httpx.AsyncClient(
-            timeout=_FETCH_TIMEOUT, follow_redirects=False, verify=ctx
-        ) as client:
+        async with _safe_async_client(timeout=_FETCH_TIMEOUT) as client:
             response, ssrf_err = await _ssrf_safe_request(
                 client, "get", url, headers=headers
             )
@@ -529,9 +598,7 @@ async def _upload_file_handler(
         return f"Error: Not a file: {file_path}"
 
     try:
-        async with httpx.AsyncClient(
-            timeout=60, follow_redirects=False, verify=ctx
-        ) as client:
+        async with _safe_async_client(timeout=60) as client:
             method_l = method.lower()
             if method_l == "post":
                 files = {field_name: (path.name, path.read_bytes())}
@@ -637,7 +704,8 @@ def _search_github(query: str, max_results: int = 10) -> List[Dict[str, Any]]:
             "per_page": min(max_results, 100),
         }
         headers = {"User-Agent": random.choice(_FETCH_USER_AGENTS)}
-        response = httpx.get(url, params=params, headers=headers, verify=ctx)
+        with _safe_sync_client() as client:
+            response = client.get(url, params=params, headers=headers)
         response.raise_for_status()
 
         data = response.json()
@@ -714,12 +782,8 @@ def _search_open_library_sync(query: str, max_results: int = 5) -> str:
         ssrf_err = _check_ssrf(url)
         if ssrf_err:
             return ssrf_err
-        resp = httpx.get(
-            url,
-            params={"q": query, "limit": max_results},
-            timeout=_FETCH_TIMEOUT,
-            verify=ctx,
-        )
+        with _safe_sync_client(timeout=_FETCH_TIMEOUT) as client:
+            resp = client.get(url, params={"q": query, "limit": max_results})
         resp.raise_for_status()
         docs = resp.json().get("docs", [])
         records = []
@@ -743,13 +807,34 @@ async def _extract_article_handler(url: str):
     ssrf_err = _check_ssrf(url)
     if ssrf_err:
         return ssrf_err
-    return await asyncio.to_thread(_extract_article_sync, url)
+    # newspaper's own downloader follows redirects internally without
+    # re-running the SSRF guard. Fetch through the pinned, redirect-checked
+    # client here, then hand only the already-validated HTML to the parser.
+    try:
+        async with _safe_async_client(timeout=_FETCH_TIMEOUT) as client:
+            response, err = await _ssrf_safe_request(
+                client,
+                "get",
+                url,
+                headers={"User-Agent": random.choice(_FETCH_USER_AGENTS)},
+            )
+            if err:
+                return err
+            assert response is not None
+            response.raise_for_status()
+            html = response.text
+    except httpx.HTTPStatusError as e:
+        return f"Error: HTTP {e.response.status_code} — {url}"
+    except Exception as e:
+        logger.exception("Article fetch failed")
+        return f"Error: Article extraction failed: {e}"
+    return await asyncio.to_thread(_parse_article_html, url, html)
 
 
-def _extract_article_sync(url: str) -> str:
+def _parse_article_html(url: str, html: str) -> str:
     try:
         article = Article(url)
-        article.download()
+        article._html = html
         article.parse()
         return _format_result_lines(
             [
