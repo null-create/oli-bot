@@ -147,14 +147,25 @@ async def _stream_response(
             except Exception as e:
                 logger.warning("Failed to list tools: %s", e)
                 tools = None
+            # The agent replays a completed tool-call round as an
+            # AssistantResponse *after* already streaming the same text as
+            # StreamChunk deltas. Emit the replay only if it contains text we
+            # haven't streamed, otherwise SSE clients see every round twice.
+            streamed_text = ""
             try:
                 async for event in agent.process(
                     messages, tools=tools, confirm_callback=_api_confirm
                 ):
                     if isinstance(event, StreamChunk):
+                        streamed_text += event.text
                         await queue.put(chunk({"content": event.text}))
                     elif isinstance(event, AssistantResponse):
-                        await queue.put(chunk({"content": event.content}))
+                        replay = event.content
+                        if replay.startswith(streamed_text):
+                            replay = replay[len(streamed_text) :]
+                        if replay:
+                            streamed_text += replay
+                            await queue.put(chunk({"content": replay}))
                     elif isinstance(event, Error):
                         error_holder["text"] = event.message
             except Exception as e:
