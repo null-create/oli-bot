@@ -58,8 +58,8 @@ def _persist_session(
 
 def _load_conversation(
     store: ConversationStore, agent: Any, session_id: str
-) -> tuple[str, List[Message]]:
-    """Load a session's persisted messages from disk.
+) -> tuple[str, List[Message], int, bool]:
+    """Load a session's persisted messages and cumulative token totals.
 
     If the file is missing or corrupt a fresh session is created and its new
     id is returned so the caller can tell the client via ``session_created``.
@@ -73,8 +73,10 @@ def _load_conversation(
             profile=agent.profile_name or "",
             system_prompt=agent.system_prompt or "",
         )
-        return new_id, []
+        return new_id, [], 0, False
     messages = sanitize_tool_history(
         [_message_from_dict(m) for m in data.get("messages", [])]
     )
-    return session_id, messages
+    total_tokens = int(data.get("total_tokens") or 0)
+    tokens_estimated = bool(data.get("total_tokens_estimated"))
+    return session_id, messages, total_tokens, tokens_estimated

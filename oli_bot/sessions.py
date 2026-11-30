@@ -90,6 +90,17 @@ class Session:
     def needs_permission(
         self, tool_name: str, arguments: Dict[str, Any]
     ) -> Optional[str]:
+        if tool_name == "compare":
+            # Both targets are read directly by builtin__compare. Reuse the
+            # read_file rules for each so sensitive/outside-workspace files
+            # can't be compared without a prompt.
+            for key in ("target_a", "target_b"):
+                target = arguments.get(key)
+                if target:
+                    scope = self.needs_permission("read_file", {"file_path": target})
+                    if scope:
+                        return scope
+            return None
         path = self._extract_path(tool_name, arguments)
         if path is None:
             return None
@@ -169,6 +180,8 @@ class Session:
             path_str = arguments.get("out_dir", "arxiv_papers")
         elif tool_name == "run_command":
             path_str = arguments.get("workdir", ".")
+        elif tool_name == "compare":
+            path_str = arguments.get("target_a")
         if path_str:
             if tool_name == "view_image" and str(path_str).lower().startswith(
                 ("http://", "https://")
@@ -261,6 +274,25 @@ def _sanitize_name(name: str) -> str:
     )
 
 
+def _validate_session_id(session_id: str) -> str:
+    """Reject session ids that could escape the sessions directory.
+
+    Session ids are UUIDs (or similarly simple identifiers); anything with a
+    path separator, dot segment, or unexpected character must never reach a
+    filesystem path. Raises ``ValueError`` so callers can surface a clean
+    error instead of silently writing outside the store.
+    """
+    if (
+        not isinstance(session_id, str)
+        or not session_id
+        or len(session_id) > 128
+        or any(c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"
+               for c in session_id)
+    ):
+        raise ValueError(f"Invalid session id: {session_id!r}")
+    return session_id
+
+
 def _message_to_dict(msg: Message) -> dict:
     d = {"role": msg.role, "content": msg.content}
     if msg.tool_calls is not None:
@@ -319,7 +351,7 @@ class ConversationStore:
         return self.sessions_dir / _sanitize_name(server)
 
     def _session_path(self, server: str, session_id: str) -> Path:
-        return self._server_dir(server) / f"{session_id}.json"
+        return self._server_dir(server) / f"{_validate_session_id(session_id)}.json"
 
     def create_session(
         self, server: str, model: str, profile: str, system_prompt: str
