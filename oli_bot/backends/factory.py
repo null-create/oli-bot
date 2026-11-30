@@ -1,6 +1,11 @@
 from __future__ import annotations
 
+from typing import TYPE_CHECKING, Optional
+
 from ..config import configs
+
+if TYPE_CHECKING:
+    from ..config import AppConfig
 
 from .base import ModelBackend
 from .huggingface import HuggingFaceBackend
@@ -15,6 +20,7 @@ def create_model_backend(
     model: str | None = None,
     api_key: str | None = None,
     base_url: str | None = None,
+    config: Optional["AppConfig"] = None,
 ) -> ModelBackend:
     """Factory function to create the appropriate model backend.
 
@@ -25,40 +31,43 @@ def create_model_backend(
     404 like ``POST http://localhost:11434/chat/completions``).
 
     ``api_key`` and ``base_url`` are optional per-agent overrides (e.g. from
-    ``agents.yaml``) that take precedence over the global ``configs.*``
-    values when provided, allowing each pooled agent to target its own
-    vendor/credentials independent of the app-wide backend settings.
+    ``agents.yaml``) that take precedence over the effective ``AppConfig``
+    values when provided. Callers should pass the settings-resolved config
+    so ``settings.json`` values win over env/defaults; the module-global
+    ``configs`` singleton is only a fallback for legacy callers.
     """
+    cfg = config or configs
 
     if backend_type == "openai":
         return OpenAIBackend(
-            api_key=api_key or configs.openai_api_key,
-            base_url=base_url or configs.openai_base_url,
-            model=model or configs.openai_model,
-            vision_style=configs.openai_vision_style,
-            responses_enabled=configs.openai_responses_enabled,
+            api_key=api_key or cfg.openai_api_key,
+            base_url=base_url or cfg.openai_base_url,
+            model=model or cfg.openai_model,
+            vision_style=cfg.openai_vision_style,
+            responses_enabled=cfg.openai_responses_enabled,
+            optional_headers=cfg.openai_optional_headers,
         )
 
     elif backend_type == "ollama":
         return OllamaBackend(
-            base_url=base_url or url or configs.ollama_base_url,
-            ctx_size=configs.ollama_ctx_size,
-            model=model or configs.ollama_model,
+            base_url=base_url or url or cfg.ollama_base_url,
+            ctx_size=cfg.ollama_ctx_size,
+            model=model or cfg.ollama_model,
         )
 
     elif backend_type == "huggingface":
         return HuggingFaceBackend(
-            model=model or configs.huggingface_model,
-            api_key=api_key or configs.huggingface_api_key,
-            base_url=base_url or configs.huggingface_base_url,
+            model=model or cfg.huggingface_model,
+            api_key=api_key or cfg.huggingface_api_key,
+            base_url=base_url or cfg.huggingface_base_url,
         )
 
     elif backend_type == "transformers":
         return TransformersBackend(
-            model=model or configs.transformers_model,
-            device=configs.transformers_device,
-            dtype=configs.transformers_dtype,
-            is_multi_model=configs.transformers_is_multi_model,
+            model=model or cfg.transformers_model,
+            device=cfg.transformers_device,
+            dtype=cfg.transformers_dtype,
+            is_multi_model=cfg.transformers_is_multi_model,
         )
 
     else:

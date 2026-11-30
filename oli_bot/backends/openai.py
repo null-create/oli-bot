@@ -61,6 +61,7 @@ class OpenAIBackend(ModelBackend):
         model: str,
         vision_style: str = "openai",
         responses_enabled: Optional[bool] = None,
+        optional_headers: Optional[dict] = None,
     ):
         self.model = model
         self.api_key = api_key
@@ -71,14 +72,20 @@ class OpenAIBackend(ModelBackend):
             if responses_enabled is None
             else responses_enabled
         )
+        if isinstance(optional_headers, str):
+            try:
+                optional_headers = json.loads(optional_headers)
+            except (TypeError, ValueError):
+                optional_headers = {}
+        self.optional_headers = optional_headers or dict(_OPTIONAL_HEADERS)
         self.client = AsyncOpenAI(
-            api_key=api_key, base_url=base_url, default_headers=_OPTIONAL_HEADERS
+            api_key=api_key, base_url=base_url, default_headers=self.optional_headers
         )
 
     def set_base_url(self, url: str) -> None:
         self.base_url = url
         self.client = AsyncOpenAI(
-            api_key=self.api_key, base_url=url, default_headers=_OPTIONAL_HEADERS
+            api_key=self.api_key, base_url=url, default_headers=self.optional_headers
         )
 
     async def generate(

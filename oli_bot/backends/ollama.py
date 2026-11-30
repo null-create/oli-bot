@@ -31,6 +31,10 @@ logger = logging.getLogger(__name__)
 
 
 class OllamaBackend(ModelBackend):
+    # Class-level default so instances built via `__new__` (unit-test stubs
+    # that inject a bare client mock) still expose a context window size.
+    n_ctx: int = 8192
+
     def __init__(
         self,
         model: str,
@@ -134,6 +138,7 @@ class OllamaBackend(ModelBackend):
                 "options": {
                     "num_predict": max_tokens or MAX_TOKENS,
                     "temperature": TEMPERATURE,
+                    "n_ctx": self.n_ctx,
                 },
                 "stream": True,
             }
