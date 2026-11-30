@@ -1170,9 +1170,10 @@ class AgentPool:
                             model=model,
                             api_key=backend_api_key,
                             base_url=backend_url,
+                            config=self._config,
                         ),
                         mcp_manager=self.mcp_manager,
-                        config=configs,
+                        config=self._config,
                         profile_name=profile_name,
                     )
                 except Exception as e:

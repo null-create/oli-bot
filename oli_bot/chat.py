@@ -41,6 +41,7 @@ from textual import events, work
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.events import Click
+from textual.widget import Widget
 from textual.widgets import (
     Collapsible,
     Input,
@@ -371,7 +372,7 @@ class OliBot(App):
     BINDINGS = [
         ("ctrl+q", "app.quit", "Quit"),
         ("ctrl+l", "clear_chat", "Clear"),
-        ("ctrl+y", "copy_last_message", "Copy"),
+        ("ctrl+c", "copy_last_message", "Copy"),
     ]
 
     def __init__(
@@ -413,7 +414,7 @@ class OliBot(App):
             self.config.transformers_model = cli_model
 
         self.backend = create_model_backend(
-            effective_url, self.config.backend.lower(), cli_model
+            effective_url, self.config.backend.lower(), cli_model, config=self.config
         )
         if self.backend.model is None or not self.backend.model:
             self.backend.model = self._get_large_model() or None
@@ -474,6 +475,8 @@ class OliBot(App):
         self.workspace_manager = WorkspaceManager()
         self.current_session_id: str = ""
         self._last_tool_widget: Static | None = None
+        # Deferred until on_mount: _verify_offline() mounts a message panel.
+        self._verify_offline_on_mount = False
         # Turn interruption (Ctrl+I): the active worker, the turn it belongs
         # to, and the user message that must be restored to the input box.
         self._response_worker: object | None = None
@@ -699,18 +702,33 @@ class OliBot(App):
                 timeout=8,
             )
         self._restore_history()
+        if self._verify_offline_on_mount:
+            self._verify_offline()
+
+    @staticmethod
+    def _copyable_text(widget: Widget) -> str:
+        """Return the literal text a message widget should put on the clipboard.
+
+        Tool widgets deliberately keep Rich markup in ``plain_text`` (their
+        display string), so only those need markup stripping. Every other
+        message stores literal text that must be copied verbatim — parsing it
+        as markup would corrupt messages containing things like ``[bold]``.
+        """
+        text = getattr(widget, "plain_text", "") or ""
+        if getattr(widget, "_plain_is_markup", False):
+            try:
+                return RichText.from_markup(text).plain
+            except Exception:
+                pass
+        return text
 
     def on_click(self, event: Click) -> None:
         if event.button != 2:
             return
         widget = event.widget
         if widget and "message" in widget.classes:
-            plain_text = getattr(widget, "plain_text", None)
-            if plain_text:
-                try:
-                    clean = RichText.from_markup(plain_text).plain
-                except Exception:
-                    clean = plain_text
+            clean = self._copyable_text(widget)
+            if clean:
                 self.copy_to_clipboard(clean)
                 self.notify("Copied to clipboard", timeout=2)
 
@@ -943,7 +961,8 @@ class OliBot(App):
                 "  [bold]/help[/bold]                  — show this message\n"
                 "  [bold]Ctrl+Q[/bold]                 — quit\n"
                 "  [bold]Ctrl+I[/bold]                 — interrupt the current response\n"
-                "  [bold]Ctrl+L[/bold]                 — clear",
+                "  [bold]Ctrl+L[/bold]                 — clear\n"
+                "  [bold]Ctrl+C[/bold]                 — copy last message",
             )
         elif cmd == "/clear":
             self.action_clear_chat()
@@ -1019,6 +1038,7 @@ class OliBot(App):
                 env=result.get("env"),
                 transport=result.get("transport", "stdio"),
                 url=result.get("url", ""),
+                api_token=result.get("api_token"),
             )
             self._add_message(
                 "System", f"MCP server [bold]{result['name']}[/bold] added."
@@ -1040,6 +1060,7 @@ class OliBot(App):
             "args": cfg.args,
             "env": cfg.env or {},
             "url": cfg.url,
+            "api_token": cfg.api_token,
         }
         result = await self.push_screen_wait(MCPSetupScreen(existing=existing))
         if result is None:
@@ -1052,6 +1073,7 @@ class OliBot(App):
                 env=result.get("env"),
                 transport=result.get("transport", "stdio"),
                 url=result.get("url", ""),
+                api_token=result.get("api_token"),
             )
             self._add_message("System", f"MCP server [bold]{name}[/bold] updated.")
         except ValueError as e:
@@ -1124,6 +1146,8 @@ class OliBot(App):
         self.tokens_estimated = False
         self._refresh_context_tokens()
         self.query_one("#chat-log").remove_children()
+        # A fresh session must not inherit the previous session's todo list.
+        self._clear_todo_widget()
         self._add_message("System", "New session created.")
 
     def _sessions_usage(self) -> None:
@@ -1265,6 +1289,7 @@ class OliBot(App):
                 self.tokens_estimated = False
                 self._refresh_context_tokens()
                 self.query_one("#chat-log").remove_children()
+                self._clear_todo_widget()
                 self._add_message(
                     "System", "Current session was deleted. New session created."
                 )
@@ -2184,6 +2209,7 @@ class OliBot(App):
                 "openai",
                 api_key=self.config.openai_api_key,
                 base_url=self.config.openai_base_url,
+                config=self.config,
             )
         elif self.config.backend == "huggingface":
             url = self.config.huggingface_base_url
@@ -2192,15 +2218,19 @@ class OliBot(App):
                 "huggingface",
                 api_key=self.config.huggingface_api_key,
                 base_url=self.config.huggingface_base_url,
+                config=self.config,
             )
         elif self.config.backend == "transformers":
             self.backend = create_model_backend(
                 url,
                 "transformers",
                 model=self.config.transformers_model,
+                config=self.config,
             )
         else:
-            self.backend = create_model_backend(url, self.config.backend.lower())
+            self.backend = create_model_backend(
+                url, self.config.backend.lower(), config=self.config
+            )
         self.agent.backend = self.backend
         self._builtin_tools._backend = self.backend
         model = (
@@ -2250,12 +2280,8 @@ class OliBot(App):
 
     def action_copy_last_message(self) -> None:
         for widget in reversed(list(self.query(".message"))):
-            plain_text = getattr(widget, "plain_text", None)
-            if plain_text:
-                try:
-                    clean = RichText.from_markup(plain_text).plain
-                except Exception:
-                    clean = plain_text
+            clean = self._copyable_text(widget)
+            if clean:
                 self.copy_to_clipboard(clean)
                 self.notify("Copied to clipboard", timeout=2)
                 return
@@ -2395,7 +2421,10 @@ class OliBot(App):
             )
             self._run_voice_loop()
 
-    @work(exclusive=False)
+    # Dedicated group: Textual's exclusive=True cancels every worker in the
+    # same group, so a default-group generation worker must not be able to
+    # kill the long-lived voice loop.
+    @work(exclusive=False, group="voice")
     async def _run_voice_loop(self) -> None:
         """Drive the STT → LLM → TTS cycle while voice mode is active.
 
@@ -2570,9 +2599,6 @@ class OliBot(App):
             _spinner["widget"] = widget
             _spinner["timer"] = self.set_interval(0.3, spin)
 
-            _spinner["widget"] = widget
-            _spinner["timer"] = self.set_interval(0.3, spin)
-
         def stop_spinner() -> None:
             t = _spinner["timer"]
             if t is not None:
@@ -2627,6 +2653,11 @@ class OliBot(App):
                         content = f"[dim]◐[/dim] {base}"
                         widget = Static(content, classes="message")
                         widget.plain_text = content
+                        # Only tool widgets keep Rich markup in plain_text;
+                        # user/assistant widgets store literal text. The copy
+                        # paths use this flag to avoid parsing literal user
+                        # text like "[bold]" as markup.
+                        widget._plain_is_markup = True
                         widget._tool_base = base
                         widget._tool_start = time.monotonic()
                         await chat_log.mount(widget)
@@ -3284,7 +3315,7 @@ def main() -> None:
     app.mcp_manager._offline_mode = app.config.offline_mode
 
     if args.verify_offline:
-        app._verify_offline()
+        app._verify_offline_on_mount = True
 
     app.run()
 
