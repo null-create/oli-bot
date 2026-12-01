@@ -51,6 +51,18 @@ else:
     _OPTIONAL_HEADERS = {}
 
 
+def _resolve_optional_headers(headers: Optional[dict]) -> dict:
+    """Normalise optional headers from config, falling back to global config."""
+    if isinstance(headers, str):
+        try:
+            headers = json.loads(headers)
+        except (TypeError, ValueError):
+            headers = {}
+    if isinstance(headers, dict) and headers:
+        return dict(headers)
+    return dict(_OPTIONAL_HEADERS)
+
+
 def _is_stream_options_rejection(exc: BaseException) -> bool:
     """True when a provider rejects the optional ``stream_options`` field.
 
@@ -97,10 +109,11 @@ class OpenAIBackend(ModelBackend):
         )
         # Retry policy is owned by call_with_retries() so the same settings
         # apply to every backend; disable the SDK's independent retry loop.
+        self._headers = _resolve_optional_headers(optional_headers)
         self.client = AsyncOpenAI(
             api_key=api_key,
             base_url=base_url,
-            default_headers=_OPTIONAL_HEADERS,
+            default_headers=self._headers,
             timeout=backend_http_timeout(),
             max_retries=0,
         )
@@ -110,7 +123,7 @@ class OpenAIBackend(ModelBackend):
         self.client = AsyncOpenAI(
             api_key=self.api_key,
             base_url=url,
-            default_headers=_OPTIONAL_HEADERS,
+            default_headers=self._headers,
             timeout=backend_http_timeout(),
             max_retries=0,
         )

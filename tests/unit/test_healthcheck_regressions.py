@@ -329,7 +329,7 @@ def test_factory_uses_effective_config_for_vision_and_headers():
     assert backend.base_url == "https://settings.example.com/v1"
     assert backend.vision_style == "bedrock"
     assert backend.responses_enabled is True
-    assert backend.optional_headers == {"X-Settings": "1"}
+    assert backend.client.default_headers["X-Settings"] == "1"
 
 
 def test_huggingface_local_url_wins_over_model_id():
@@ -364,7 +364,8 @@ def test_ollama_stream_sends_context_window():
             pass
 
     asyncio.run(run())
-    assert seen["options"]["n_ctx"] == 32768
+    assert seen["options"]["num_ctx"] == 32768
+    assert "n_ctx" not in seen["options"]
 
 
 # --------------------------------------------------------------------------- #

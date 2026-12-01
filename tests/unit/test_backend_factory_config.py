@@ -22,7 +22,7 @@ def test_factory_uses_passed_config_for_openai(tmp_path):
     assert backend.model == "settings-model"
     assert backend.vision_style == "bedrock"
     assert backend.responses_enabled is True
-    assert backend.optional_headers == {"X-Test": "yes"}
+    assert backend.client.default_headers["X-Test"] == "yes"
 
 
 def test_factory_uses_passed_config_for_ollama_ctx_size():
