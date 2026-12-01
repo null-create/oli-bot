@@ -46,14 +46,27 @@ class HuggingFaceBackend(ModelBackend):
         api_key: Optional[str] = None,
         base_url: Optional[str] = None,
     ):
-        if not api_key and not base_url or not model:
+        # A local inference server only needs ``base_url``; the hosted API
+        # needs both a model id and an API key. Passing ``self.model`` as the
+        # client's base_url was wrong whenever a real model id was supplied
+        # (it made the SDK treat "meta-llama/..." as a URL).
+        if not model and not base_url:
+            raise ValueError("A model id or base_url is required")
+        if not base_url and not api_key:
             raise ValueError(
-                "model or base_url, plus api_key are required when connecting to the remote HuggingFace Inference API"
+                "An api_key is required when connecting to the remote "
+                "HuggingFace Inference API"
             )
         self.model = model or base_url
         self.api_key = api_key
         self.base_url = base_url
-        self.client = AsyncInferenceClient(base_url=self.model, api_key=api_key)
+        # The SDK treats ``base_url`` as an alias for ``model`` and rejects
+        # both at once. Prefer the local URL when one is configured so the
+        # client doesn't accidentally target the hosted API with a local
+        # model id; ``create(model=...)`` still carries the model name.
+        self.client = AsyncInferenceClient(
+            base_url=base_url or model, api_key=api_key
+        )
 
     def set_base_url(self, url: str) -> None:
         self.base_url = url

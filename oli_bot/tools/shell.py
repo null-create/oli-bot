@@ -298,6 +298,8 @@ DENIED_ARGS: dict[str, tuple[str, ...]] = {
     "awk": ("-i", "--in-place", "-f", "--file"),
     "gawk": ("-i", "--in-place", "-f", "--file"),
     "nawk": ("-i", "--in-place", "-f", "--file"),
+    # -o writes its output to a file, bypassing redirect/workspace checks.
+    "sort": ("-o", "--output"),
     # Mutating/state-changing subcommands; status/diff/log/show/blame/grep/etc. remain usable.
     "git": (
         "push",
@@ -328,6 +330,10 @@ DENIED_ARGS: dict[str, tuple[str, ...]] = {
         "worktree",
         "init",
         "clone",
+        # `git -c alias.x='!sh ...' status` smuggles arbitrary shell execution
+        # through an alias/config value while the subcommand itself is benign.
+        "-c",
+        "--config-env",
     ),
     # ``compose config -o`` writes a file and ``buildx inspect --bootstrap``
     # can create/start a builder; both escape the read-only subcommand set.
@@ -339,9 +345,14 @@ DENIED_ARGS: dict[str, tuple[str, ...]] = {
 DENIED_ARG_PREFIXES: dict[str, tuple[str, ...]] = {
     "sed": ("-i", "--in-place="),
     "gsed": ("-i", "--in-place="),
-    "awk": ("--in-place=",),
-    "gawk": ("--in-place=",),
-    "nawk": ("--in-place=",),
+    # Attached short-option values: `awk -f/path/to/script`, `find -fprint0`.
+    "awk": ("--in-place=", "-f", "--file", "--file="),
+    "gawk": ("--in-place=", "-f", "--file", "--file="),
+    "nawk": ("--in-place=", "-f", "--file", "--file="),
+    "find": ("-fprint", "-fls"),
+    "sort": ("-o", "--output="),
+    # git accepts `-ckey=value` and `--config-env=NAME` as single tokens.
+    "git": ("-c", "--config-env"),
     # pflag accepts attached shorthand values (``-oFILE``) as well as ``-o``.
     "docker": ("-o", "--output="),
 }
@@ -711,6 +722,39 @@ def _check_redirect_targets(
     return None
 
 
+def _check_tee_targets(
+    tokens: list[str], workspace: Optional[Path]
+) -> Optional[str]:
+    """Validate ``tee`` output operands the same way as redirect targets.
+
+    ``tee`` writes to every non-option operand, so without this check a
+    pipeline like ``echo x | tee /etc/cron.d/x`` escapes the workspace even
+    though no ``>`` appears in the command.
+    """
+    if not tokens or Path(tokens[0]).name != "tee":
+        return None
+    for operand in tokens[1:]:
+        if operand == "--":
+            continue
+        if operand == "-" or operand.startswith("-"):
+            continue
+        if operand in _ALLOWED_DEVICE_TARGETS:
+            continue
+        if workspace is None:
+            return (
+                "Error: tee output files require an active workspace. "
+                "Use `/workspace set <path>` first."
+            )
+        try:
+            Path(operand).expanduser().resolve().relative_to(workspace.resolve())
+        except (ValueError, OSError):
+            return (
+                f"Error: tee output target '{operand}' is outside the active "
+                f"workspace ({workspace})."
+            )
+    return None
+
+
 def _is_command_allowed(
     command: str, workspace: Optional[Path] = None
 ) -> Optional[str]:
@@ -745,6 +789,10 @@ def _is_command_allowed(
         redirect_error = _check_redirect_targets(tokens, workspace)
         if redirect_error:
             return redirect_error
+
+        tee_error = _check_tee_targets(tokens, workspace)
+        if tee_error:
+            return tee_error
 
         # Strip redirect operator+target pairs before validating the command.
         argv: list[str] = []

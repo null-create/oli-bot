@@ -24,6 +24,17 @@ def test_openai_backend_set_base_url_updates_field_and_client():
     assert backend.model == "gpt-4o"
 
 
+def test_openai_backend_set_base_url_preserves_configured_headers():
+    backend = OpenAIBackend(
+        api_key="sk-test",
+        base_url="https://old.example.com/v1",
+        model="gpt-4o",
+        optional_headers={"X-Custom": "yes"},
+    )
+    backend.set_base_url("https://new.example.com/v1")
+    assert backend.client.default_headers["X-Custom"] == "yes"
+
+
 def test_ollama_backend_set_base_url_updates_field_and_client():
     backend = OllamaBackend(model="llama3", base_url="http://localhost:11434")
     assert backend.base_url == "http://localhost:11434"

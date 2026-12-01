@@ -8,9 +8,16 @@ from ...agent import Agent
 from ..constants import SESSION_SERVER
 from ..deps import get_agent, get_store
 from ..schemas import RenameSessionBody
-from ...sessions import ConversationStore
+from ...sessions import ConversationStore, _validate_session_id
 
 router = APIRouter(prefix="/v1/sessions", tags=["sessions"])
+
+
+def _checked_id(session_id: str) -> str:
+    try:
+        return _validate_session_id(session_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.get("")
@@ -41,6 +48,7 @@ async def get_session(
     session_id: str, store: ConversationStore = Depends(get_store)
 ) -> Any:
     """Return a full session including its messages, or 404."""
+    session_id = _checked_id(session_id)
     data = store.load_session(SESSION_SERVER, session_id)
     if data is None:
         raise HTTPException(status_code=404, detail="Session not found")
@@ -57,6 +65,7 @@ async def rename_session(
     name = payload.name.strip()
     if not name:
         raise HTTPException(status_code=422, detail="Name is required")
+    session_id = _checked_id(session_id)
     if not store.rename_session(SESSION_SERVER, session_id, name):
         raise HTTPException(status_code=404, detail="Session not found")
     return store.load_session(SESSION_SERVER, session_id) or {}
@@ -67,6 +76,7 @@ async def delete_session(
     session_id: str, store: ConversationStore = Depends(get_store)
 ) -> Any:
     """Delete a session, returning 404 when it does not exist."""
+    session_id = _checked_id(session_id)
     if not store.delete_session(SESSION_SERVER, session_id):
         raise HTTPException(status_code=404, detail="Session not found")
     return {"deleted": session_id}

@@ -29,6 +29,32 @@ def test_git_mutating_subcommands_are_rejected():
     assert "reset" in err and "escape-hatch" in err
 
 
+def test_git_config_injection_is_rejected():
+    from oli_bot.tools.shell import _is_command_allowed
+
+    for cmd in (
+        "git -c alias.x='!id' status",
+        "git -calias.x='!id' status",
+        "git --config-env=ALIAS status",
+    ):
+        err = _is_command_allowed(cmd)
+        assert err is not None and "escape-hatch" in err, cmd
+
+
+def test_attached_script_and_write_flags_are_rejected():
+    from oli_bot.tools.shell import _is_command_allowed
+
+    for cmd in (
+        "awk -f/etc/passwd input.txt",
+        "gawk --file=/tmp/script.awk input.txt",
+        "find . -fprint0 /tmp/out",
+        "sort -o /tmp/out input.txt",
+        "sort --output=/tmp/out input.txt",
+    ):
+        err = _is_command_allowed(cmd)
+        assert err is not None and "escape-hatch" in err, cmd
+
+
 def test_find_delete_hits_denied_args_table():
     # `-delete` on its own has no metachars, so this reaches the DENIED_ARGS
     # branch and MUST be rejected specifically as an escape-hatch.
@@ -310,12 +336,19 @@ def test_shell_still_blocks_find_exec():
     assert err is not None and "escape-hatch" in err
 
 
-def test_shell_allows_tee_and_pipe():
+def test_shell_allows_tee_and_pipe(tmp_path):
     from oli_bot.tools.shell import _is_command_allowed
 
-    # tee itself is in the allowlist; whether the file target is workspace-
-    # scoped is a runtime concern for the tee syscall, not the allowlister.
-    assert _is_command_allowed("echo hi | tee log.txt") is None
+    # tee is allowlisted, but its output operands must stay inside the
+    # workspace just like `>`/`>>` targets.
+    target = tmp_path / "log.txt"
+    assert _is_command_allowed(f"echo hi | tee {target}", workspace=tmp_path) is None
+
+    err = _is_command_allowed("echo hi | tee /tmp/outside.log", workspace=tmp_path)
+    assert err is not None and "outside" in err
+
+    err = _is_command_allowed("echo hi | tee log.txt")
+    assert err is not None and "workspace" in err
 
 
 # --------------------------------------------------------------------------- #

@@ -12,13 +12,37 @@ import pytest
 
 from oli_bot.config import AppConfig
 from oli_bot.tools.manager import BuiltinToolManager, NETWORK_TOOLS, READ_ONLY_TOOLS
-from oli_bot.tools.web import _check_ssrf, _MAX_REDIRECTS, _ssrf_safe_request
+from oli_bot.tools.web import (
+    _MAX_REDIRECTS,
+    _check_ssrf,
+    _resolve_public_ips,
+    _ssrf_safe_request,
+    ctx,
+)
 
 NEW_SEARCH_TOOLS = {
     "search_stackoverflow",
     "search_open_library",
     "extract_article",
 }
+
+
+def test_tls_verification_is_enabled():
+    import ssl
+
+    assert ctx.verify_mode == ssl.CERT_REQUIRED
+    assert ctx.check_hostname is True
+
+
+def test_dns_rebinding_to_private_ip_is_rejected(monkeypatch):
+    def fake_getaddrinfo(host, port):
+        return [(2, 1, 6, "", ("169.254.169.254", 0))]
+
+    monkeypatch.setattr("oli_bot.tools.web.socket.getaddrinfo", fake_getaddrinfo)
+    error, ips = _resolve_public_ips("public.example")
+    assert error is not None and "SSRF" in error
+    assert ips == []
+    assert _check_ssrf("https://public.example") == error
 
 
 def test_new_search_tools_are_network_gated():
