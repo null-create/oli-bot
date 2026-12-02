@@ -131,6 +131,8 @@ can pick up where you left off.
 
 Press `Ctrl+I` (the only interrupt key) while the assistant is streaming or running tools to stop the turn. The partial response stays on screen marked `(interrupted)`, the originating user message is removed from history, and its text is restored to the input box so you can edit and resubmit. Shell commands started by the turn are killed, and a delegated `dispatch` fan-out is cancelled rather than left running in the background.
 
+On terminals without the Kitty keyboard protocol, `Ctrl+I` arrives as `Tab` (both are byte `0x09`). While a response is active both spellings interrupt; when nothing is running, `Tab` still drives autocomplete and focus navigation.
+
 > The Transformers backend cannot currently be interrupted mid-generation: its synchronous `TextIteratorStreamer` loop only observes cancellation once the current generation finishes. Local Transformers runs therefore stop at the next checkpoint, not instantly. Ollama, OpenAI, and HuggingFace backends cancel promptly.
 
 ## Voice mode (experimental)
