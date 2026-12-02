@@ -110,22 +110,60 @@ class _KeyEvent:
         self.default_prevented = True
 
 
-def test_on_key_interrupts_only_on_ctrl_i():
+def test_on_key_interrupts_on_ctrl_i_or_legacy_tab():
     bot = object.__new__(OliBot)
     bot._command_matches = []
     bot._response_active = lambda: True
     calls: list[str] = []
     bot.action_interrupt = lambda: calls.append("interrupt")
 
-    for key in ("escape", "tab"):
+    event = _KeyEvent("escape")
+    bot.on_key(event)
+    assert calls == []
+    assert not event.stopped and not event.default_prevented
+
+    # Kitty-protocol terminals send "ctrl+i"; legacy terminals send "tab".
+    for key in ("ctrl+i", "tab"):
+        calls.clear()
         event = _KeyEvent(key)
         bot.on_key(event)
-        assert calls == []
-        assert not event.stopped and not event.default_prevented
+        assert calls == ["interrupt"]
+        assert event.stopped and event.default_prevented
 
-    event = _KeyEvent("ctrl+i")
+
+def test_on_key_ignores_legacy_tab_when_idle():
+    bot = object.__new__(OliBot)
+    bot._command_matches = []
+    bot._response_active = lambda: False
+    calls: list[str] = []
+    bot.action_interrupt = lambda: calls.append("interrupt")
+
+    event = _KeyEvent("tab")
     bot.on_key(event)
-    assert calls == ["interrupt"]
+    assert calls == []
+    assert not event.stopped and not event.default_prevented
+
+
+class _Suggestions:
+    def __init__(self) -> None:
+        self.index = 0
+
+
+def test_on_key_keeps_tab_for_autocomplete():
+    bot = object.__new__(OliBot)
+    bot._command_matches = ["/model"]
+    bot._suggestion_index = 0
+    bot._response_active = lambda: True
+    interrupted: list[str] = []
+    bot.action_interrupt = lambda: interrupted.append("interrupt")
+    accepted: list[str] = []
+    bot._accept_command_suggestion = lambda cmd: accepted.append(cmd)
+    bot.query_one = lambda selector, cls=None: _Suggestions()
+
+    event = _KeyEvent("tab")
+    bot.on_key(event)
+    assert interrupted == []
+    assert accepted == ["/model"]
     assert event.stopped and event.default_prevented
 
 

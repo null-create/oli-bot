@@ -845,11 +845,16 @@ class OliBot(App):
 
     def on_key(self, event: events.Key) -> None:
         # Ctrl+I is the only interrupt key. Escape stays available to modals
-        # and autocomplete, and Tab stays reserved for autocomplete.
+        # and autocomplete; Tab stays reserved for autocomplete.
+        #
+        # Terminals without the Kitty keyboard protocol report Ctrl+I as the
+        # Tab key (both are byte 0x09), so accept either spelling while a
+        # response is active. Autocomplete still owns Tab via the guard below;
+        # when idle, Tab continues to move focus.
         if (
             not self._command_matches
             and self._response_active()
-            and event.key == "ctrl+i"
+            and event.key in ("ctrl+i", "tab")
         ):
             self.action_interrupt()
             event.stop()
