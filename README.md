@@ -186,14 +186,6 @@ docker-compose up --build
 
 The API server listens on `localhost:9734` (the compose file sets it via the repo's `.env`), mounts `./oli_bot/profiles` and `~/.config/oli` to persist state across restarts, and is ready to accept OpenAI-compatible chat completions requests.
 
-**Run the TUI agent locally (optional):**
-
-```bash
-oli
-```
-
-The TUI agent is a separate, interactive terminal interface. It has its own independent agent instance and does not interact with the containerized API server. Use this if you prefer an interactive terminal session instead of or in addition to the API.
-
 ## API server
 
 The agent harness can be exposed over an OpenAI-compatible REST API, so existing Python SDKs and HTTP callers can drive it without the TUI:
@@ -265,14 +257,14 @@ The `openai` SDK needs an `api_key`; pass a placeholder — the server does not 
 
 ### API configuration
 
-| Env var                     | Default   | Description                                                       |
-| --------------------------- | --------- | ----------------------------------------------------------------- |
-| `OLI_API_HOST`              | `0.0.0.0` | Bind address                                                      |
-| `OLI_API_PORT`              | `9734`    | Listen port                                                       |
-| `OLI_API_PROFILE`           | `default` | Agent profile to load                                             |
-| `OLI_API_MODE`              | `agent`   | Agent mode (`agent`, `ask`, `plan`, `chat`)                       |
-| `OLI_API_PERMISSION_MODE`   | `prompt`  | WebSocket permission policy: `prompt` (ask the client) or `auto`  |
-| `OLI_API_PERMISSION_TIMEOUT`| `120`     | Seconds to wait for a WebSocket permission reply before denying   |
+| Env var                      | Default   | Description                                                      |
+| ---------------------------- | --------- | ---------------------------------------------------------------- |
+| `OLI_API_HOST`               | `0.0.0.0` | Bind address                                                     |
+| `OLI_API_PORT`               | `9734`    | Listen port                                                      |
+| `OLI_API_PROFILE`            | `default` | Agent profile to load                                            |
+| `OLI_API_MODE`               | `agent`   | Agent mode (`agent`, `ask`, `plan`, `chat`)                      |
+| `OLI_API_PERMISSION_MODE`    | `prompt`  | WebSocket permission policy: `prompt` (ask the client) or `auto` |
+| `OLI_API_PERMISSION_TIMEOUT` | `120`     | Seconds to wait for a WebSocket permission reply before denying  |
 
 `max_tokens` / `temperature` request fields are accepted but best-effort: the agent tool loop reads them from `AppConfig` (configured via `OLI_*` env or `settings.json`).
 
