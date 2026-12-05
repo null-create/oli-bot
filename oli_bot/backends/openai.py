@@ -63,6 +63,16 @@ def _resolve_optional_headers(headers: Optional[dict]) -> dict:
     return dict(_OPTIONAL_HEADERS)
 
 
+def _dump_for_log(obj: Any) -> Any:
+    dump = getattr(obj, "model_dump", None)
+    if callable(dump):
+        try:
+            return dump()
+        except Exception as exc:
+            logger.debug("model_dump failed for stream log: %s", exc)
+    return repr(obj)
+
+
 def _is_stream_options_rejection(exc: BaseException) -> bool:
     """True when a provider rejects the optional ``stream_options`` field.
 
@@ -291,7 +301,17 @@ class OpenAIBackend(ModelBackend):
             parser = _StreamingThinkParser()
             streamed_text = ""
             chunk_usage = None
+            chunk_count = 0
+            last_finish_reason = None
+            odd_chunks: List[Any] = []
             async for chunk in response:
+                chunk_count += 1
+                if not chunk.choices and getattr(chunk, "usage", None) is None:
+                    odd_chunks.append(_dump_for_log(chunk))
+                elif chunk.choices:
+                    extra = getattr(chunk.choices[0].delta, "model_extra", None)
+                    if extra:
+                        odd_chunks.append({"delta_extra": extra})
                 delta = chunk.choices[0].delta if chunk.choices else None
                 if getattr(chunk, "usage", None) is not None:
                     chunk_usage = chunk.usage
@@ -327,6 +347,8 @@ class OpenAIBackend(ModelBackend):
                 finish_reason = (
                     chunk.choices[0].finish_reason if chunk.choices else None
                 )
+                if finish_reason:
+                    last_finish_reason = finish_reason
                 if (
                     finish_reason in ("tool_calls", "stop")
                     and tool_calls_acc
@@ -376,6 +398,26 @@ class OpenAIBackend(ModelBackend):
                     completion_tokens=estimate_tokens(streamed_text),
                     estimated=True,
                 )
+            # Empty streams are logged at WARNING so the provider's
+            # finish_reason/usage are recorded when the agent reports
+            # "empty response".
+            summary_level = (
+                logging.WARNING
+                if not streamed_text.strip() and not tool_calls_acc
+                else logging.DEBUG
+            )
+            logger.log(
+                summary_level,
+                "Stream summary: model=%s chunks=%d finish_reason=%s usage=%s "
+                "text_len=%d tool_calls=%d odd_chunks=%s",
+                self.model,
+                chunk_count,
+                last_finish_reason,
+                _dump_for_log(chunk_usage) if chunk_usage is not None else None,
+                len(streamed_text),
+                len(tool_calls_acc),
+                odd_chunks[:5],
+            )
             yield UsageChunk(usage)
 
         except Exception as e:
