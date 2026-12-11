@@ -16,7 +16,7 @@ class SessionListScreen(ModalScreen[tuple | None]):
     CSS = """
     #session-container {
         align: center middle;
-        width: 72;
+        width: 92;
         height: auto;
         max-height: 80%;
         border: round $primary;

@@ -12,7 +12,7 @@ class PermissionScreen(ModalScreen[str]):
     CSS = """
     #permission-container {
         align: center middle;
-        width: 60;
+        width: 70;
         height: auto;
         border: round $primary;
         background: $surface;

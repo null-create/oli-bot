@@ -7,6 +7,72 @@ if TYPE_CHECKING:
     from .manager import BuiltinToolManager
 
 
+def _normalize_question_items(raw: object) -> list[dict[str, object]]:
+    """Return a sanitized list of question specs.
+
+    Model tool arguments are untrusted. This keeps only question items that can
+    be rendered safely by the TUI, coercing fields to the shapes the screen
+    expects and skipping unusable entries.
+    """
+
+    if isinstance(raw, dict):
+        # A single question object is easy to recover from.
+        candidates = [raw]
+    elif isinstance(raw, (list, tuple)):
+        candidates = list(raw)
+    else:
+        return []
+
+    normalized: list[dict[str, object]] = []
+    for item in candidates:
+        if not isinstance(item, dict):
+            continue
+
+        question = item.get("question")
+        if isinstance(question, str):
+            question_text = question.strip()
+        elif question is None:
+            continue
+        else:
+            question_text = str(question).strip()
+        if not question_text:
+            continue
+
+        spec: dict[str, object] = {"question": question_text}
+
+        raw_options = item.get("options")
+        if isinstance(raw_options, (list, tuple)):
+            options: list[str] = []
+            for opt in raw_options:
+                if isinstance(opt, str):
+                    text = opt.strip()
+                elif opt is None:
+                    continue
+                else:
+                    text = str(opt).strip()
+                if text:
+                    options.append(text)
+            if options:
+                spec["options"] = options
+
+        recommended = item.get("recommended")
+        if recommended is not None and not isinstance(recommended, bool):
+            if isinstance(recommended, int):
+                spec["recommended"] = recommended
+            elif isinstance(recommended, str):
+                rec_text = recommended.strip()
+                if rec_text:
+                    spec["recommended"] = rec_text
+            else:
+                rec_text = str(recommended).strip()
+                if rec_text:
+                    spec["recommended"] = rec_text
+
+        normalized.append(spec)
+
+    return normalized
+
+
 def register_tools(manager: "BuiltinToolManager") -> None:
     manager.register_tool(
         name="question",
@@ -103,8 +169,12 @@ def _resolve_recommended(
 async def _question_handler(
     questions: list[dict], manager: "BuiltinToolManager"
 ) -> str:
-    if not questions:
-        return "Error: question called with no questions."
+    normalized = _normalize_question_items(questions)
+    if not normalized:
+        return (
+            "Error: question called with no valid questions. Each item must "
+            "include a non-empty 'question' string."
+        )
 
     callback = getattr(manager, "_question_callback", None)
     if callback is None:
@@ -114,7 +184,7 @@ async def _question_handler(
             "your best judgment or spell out the question in your reply instead."
         )
 
-    result = callback(questions)
+    result = callback(normalized)
     if inspect.isawaitable(result):
         result = await result
     if result is None:
