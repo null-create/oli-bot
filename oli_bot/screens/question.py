@@ -8,7 +8,7 @@ from textual.geometry import Size
 from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Label, RadioButton, RadioSet
 
-from ..tools.question import _resolve_recommended
+from ..tools.question import _normalize_question_items, _resolve_recommended
 
 
 class WrappingRadioButton(RadioButton):
@@ -102,7 +102,11 @@ class QuestionScreen(ModalScreen[str | None]):
 
     def __init__(self, questions: List[dict]):
         super().__init__()
-        self._questions = list(questions)
+        self._questions = _normalize_question_items(questions)
+        if not self._questions:
+            # Keep the screen renderable even if a malformed payload bypasses the
+            # tool handler; confirmation will return an explicit no-answer result.
+            self._questions = [{"question": "No valid question was provided."}]
 
     def compose(self) -> ComposeResult:
         with Container(id="question-container"):
@@ -160,21 +164,33 @@ class QuestionScreen(ModalScreen[str | None]):
             first_input.focus()
 
     def _answer(self, i: int) -> str:
-        q = self._questions[i]
-        custom = self.query_one(f"#q{i}-input", Input).value.strip()
+        q = self._questions[i] if 0 <= i < len(self._questions) else {}
+        try:
+            custom = self.query_one(f"#q{i}-input", Input).value.strip()
+        except Exception:
+            custom = ""
         if custom:
             return custom
-        if q.get("options"):
-            rs = self.query_one(f"#q{i}-options", RadioSet)
-            idx = rs.pressed_index
-            if idx is not None and 0 <= idx < len(rs.children):
-                return str(rs.children[idx].label)
+        options = q.get("options")
+        if isinstance(options, list) and options:
+            try:
+                rs = self.query_one(f"#q{i}-options", RadioSet)
+            except Exception:
+                rs = None
+            if rs is not None:
+                idx = rs.pressed_index
+                children = list(rs.children)
+                if idx is not None and 0 <= idx < len(children):
+                    child = children[idx]
+                    label = getattr(child, "label", None)
+                    return str(label) if label is not None else "No answer provided"
         return "No answer provided"
 
     def _format_result(self) -> str:
         parts: list[str] = []
         for i, q in enumerate(self._questions):
-            parts.append(f"Question {i + 1}: {q.get('question', '')}")
+            question = q.get("question", "") if isinstance(q, dict) else ""
+            parts.append(f"Question {i + 1}: {question}")
             parts.append(f"User answer: {self._answer(i)}")
             parts.append("")
         return "\n".join(parts).rstrip()

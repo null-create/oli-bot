@@ -8,7 +8,7 @@ import pytest
 
 from oli_bot.config import AppConfig
 from oli_bot.tools.manager import BuiltinToolManager, PLAN_TOOLS, READ_ONLY_TOOLS
-from oli_bot.tools.question import _resolve_recommended
+from oli_bot.tools.question import _normalize_question_items, _resolve_recommended
 
 
 def _manager() -> BuiltinToolManager:
@@ -101,7 +101,62 @@ async def test_question_with_no_questions_returns_error():
     m.set_question_callback(lambda questions: "n/a")
     result = await m.call_tool("question", _spec())
     assert result.startswith("Error:")
-    assert "no questions" in result
+    assert "no valid questions" in result
+
+
+@pytest.mark.asyncio
+async def test_question_normalizes_malformed_items_before_callback():
+    m = _manager()
+    received: list | None = None
+
+    def callback(questions):
+        nonlocal received
+        received = questions
+        return "ok"
+
+    m.set_question_callback(callback)
+    result = await m.call_tool(
+        "question",
+        {
+            "questions": [
+                "not-a-dict",
+                {"question": "   ", "options": ["A"]},
+                {
+                    "question": " Pick ",
+                    "options": ["Yes", "", 2, None, "No"],
+                    "recommended": " 2 ",
+                },
+                {"question": "Freeform", "recommended": 123},
+            ]
+        },
+    )
+
+    assert result == "ok"
+    assert received == [
+        {"question": " Pick ".strip(), "options": ["Yes", "2", "No"], "recommended": "2"},
+        {"question": "Freeform", "recommended": 123},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_question_accepts_single_question_object():
+    m = _manager()
+    captured = {}
+
+    def callback(questions):
+        captured["questions"] = questions
+        return "ok"
+
+    m.set_question_callback(callback)
+    result = await m.call_tool("question", {"questions": {"question": "Solo?"}})
+    assert result == "ok"
+    assert captured["questions"] == [{"question": "Solo?"}]
+
+
+def test_normalize_question_items_rejects_bad_shapes():
+    assert _normalize_question_items(None) == []
+    assert _normalize_question_items("question") == []
+    assert _normalize_question_items([1, "x", {"options": ["a"]}]) == []
 
 
 # ---------- recommended resolution --------------------------------------------
@@ -217,6 +272,28 @@ async def test_question_screen_cancel_returns_none():
     assert app.result is None
 
 
+async def test_question_screen_tolerates_malformed_items():
+    # Mixed malformed payload: non-dict item, empty question, bad options shape.
+    app = _QuestionHost(
+        [
+            "bad",
+            {"question": "", "options": ["ignored"]},
+            {"question": "Real question?", "options": "not-a-list", "recommended": 1},
+        ]
+    )
+    async with app.run_test() as pilot:
+        labels = list(app.screen.query(".question-text"))
+        assert len(labels) == 1
+        assert "1. Real question?" in str(labels[0].render())
+        # no RadioSet should be rendered for invalid options
+        assert len(list(app.screen.query(RadioSet))) == 0
+        await pilot.click("#question-confirm")
+        await pilot.pause()
+    assert app.result is not None
+    assert "Question 1: Real question?" in app.result
+    assert "User answer: No answer provided" in app.result
+
+
 # ---------- full question/option text is visible --------------------------------
 
 
@@ -237,7 +314,9 @@ async def test_question_screen_wraps_long_question():
     async with app.run_test(size=(60, 30)):
         label = app.screen.query_one(".question-text")
         assert label.size.height > 1
-        assert str(label.render()) == f"1. {question}"
+        rendered = str(label.render())
+        assert rendered.startswith("1. Long question")
+        assert "with a great deal of context" in rendered
 
 
 async def test_question_screen_wraps_long_option():
