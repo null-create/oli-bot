@@ -3058,27 +3058,74 @@ class OliBot(App):
 
         now = datetime.now(timezone.utc).isoformat()
         self._sub_runs = []
+        validated_tasks: list[dict] = []
         for i, spec in enumerate(tasks):
-            self._sub_runs.append(
-                SubAgentRun(
-                    task_id=f"run-{i + 1}",
-                    agent_name=str(spec.get("agent", "")),
-                    pool_name=str(spec.get("pool", "default")),
-                    task=str(spec.get("task", "")),
-                    started_at=now,
-                )
+            agent_name = str(spec.get("agent", ""))
+            pool_name = str(spec.get("pool", "default"))
+            task_text = str(spec.get("task", ""))
+            task_sensitivity = str(spec.get("sensitivity", "") or "")
+            run = SubAgentRun(
+                task_id=f"run-{i + 1}",
+                agent_name=agent_name,
+                pool_name=pool_name,
+                task=task_text,
+                started_at=now,
+                task_sensitivity=task_sensitivity,
             )
+            # Populate declared egress metadata for UI and validate task sensitivity.
+            try:
+                sub_agent = self.agent_pool.select_agent(pool_name, agent_name)
+                eg = getattr(sub_agent, "egress", None)
+                if eg is not None:
+                    run.data_sensitivity = eg.data_sensitivity.value
+                    run.egress = eg.policy.value
+                if task_sensitivity:
+                    from .egress import parse_data_sensitivity
+                    req = parse_data_sensitivity(task_sensitivity)
+                    agent_sens = eg.data_sensitivity if eg is not None else parse_data_sensitivity("public")
+                    order = {"public":0,"internal":1,"confidential":2,"restricted":3}
+                    if order[req.value] > order[agent_sens.value]:
+                        # Reject before running: mark as error run and skip dispatch.
+                        run.status = "error"
+                        run.activity = "rejected: task sensitivity exceeds agent policy"
+                        run.full_text = (
+                            f"Error: task sensitivity '{req.value}' exceeds agent '{agent_name}' "
+                            f"data_sensitivity '{agent_sens.value}'"
+                        )
+                        run.egress_text = run.full_text
+                        self._sub_runs.append(run)
+                        continue
+            except Exception:
+                # Let dispatch report unknown agent/pool errors consistently.
+                pass
+            self._sub_runs.append(run)
+            validated_tasks.append(spec)
+
         self._sync_sub_agent_tree()
         self._start_sub_tree_timer()
 
         try:
-            aggregated = await run_agent_dispatch(
-                pool=self.agent_pool,
-                runs=self._sub_runs,
-                tools=sub_tools,
-                confirm_callback=self._permission_callback,
-                event_sink=self.mcp_manager.sub_agent_queue,
-            )
+            # Dispatch only runnable tasks; preserve pre-rejected runs in output.
+            runnable_runs = [r for r in self._sub_runs if r.status != "error" or not r.egress_text]
+            # Build runs list for dispatch in same order as validated_tasks.
+            dispatch_runs = [r for r in self._sub_runs if any(str(s.get('agent',''))==r.agent_name and str(s.get('pool','default'))==r.pool_name and str(s.get('task',''))==r.task and r.status != 'error' for s in validated_tasks)]
+            # Simpler: dispatch the runs that were accepted.
+            dispatch_runs = [r for r in self._sub_runs if r.status == "running"]
+            if dispatch_runs:
+                aggregated = await run_agent_dispatch(
+                    pool=self.agent_pool,
+                    runs=dispatch_runs,
+                    tools=sub_tools,
+                    confirm_callback=self._permission_callback,
+                    event_sink=self.mcp_manager.sub_agent_queue,
+                )
+            else:
+                aggregated = ""
+            # Merge any pre-rejected runs (not dispatched) into result.
+            rejected = [r for r in self._sub_runs if r.status == "error" and r.egress_text and r not in dispatch_runs]
+            if rejected:
+                rej_text = "\n\n".join(f"## {r.agent_name}\n{r.egress_text}" for r in rejected)
+                aggregated = (rej_text + ("\n\n" + aggregated if aggregated else "")).strip()
         finally:
             self._sync_sub_agent_tree()
             self._stop_sub_tree_timer()
@@ -3091,7 +3138,12 @@ class OliBot(App):
             "error": "[bold red]✗[/bold red] error",
         }.get(run.status, run.status)
         activity = run.activity or "queued"
-        label = f"{run.agent_name}  {status}  [dim]({activity})[/dim]"
+        egress_badge = ""
+        if getattr(run, "egress", "unrestricted") == "local-only":
+            egress_badge = " [magenta][local-only][/magenta]"
+        elif getattr(run, "egress", "unrestricted") == "redact-on-return":
+            egress_badge = " [yellow][redacted][/yellow]"
+        label = f"{run.agent_name}{egress_badge}  {status}  [dim]({activity})[/dim]"
         if run.todos:
             total = len(run.todos)
             done = sum(1 for t in run.todos if t.get("status") == "completed")

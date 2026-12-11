@@ -73,6 +73,11 @@ CONFIG_FIELDS: dict[str, str] = {
     "api_mode": "#cfg-api-mode",
     "api_permission_mode": "#cfg-api-permission-mode",
     "api_permission_timeout": "#cfg-api-permission-timeout",
+    "egress_trusted_hosts": "#cfg-egress-trusted-hosts",
+    "egress_redactors": "#cfg-egress-redactors",
+    "egress_max_chars": "#cfg-egress-max-chars",
+    "egress_scan_max_chars": "#cfg-egress-scan-max-chars",
+    "egress_audit_enabled": "#cfg-egress-audit-enabled",
 }
 
 
@@ -577,6 +582,38 @@ class ConfigScreen(ModalScreen[dict | None]):
                     value=str(api.get("permission_timeout", 120.0)),
                 )
 
+                eg = s.get("egress", {})
+                yield Label("Egress / Sub-Agent Routing", classes="section-title")
+                yield Input(
+                    placeholder=f"Trusted local hosts ({eg.get('trusted_hosts', '') or 'localhost,127.0.0.1,::1'})",
+                    id="cfg-egress-trusted-hosts",
+                    classes="config-input",
+                    value=eg.get("trusted_hosts", ""),
+                )
+                yield Input(
+                    placeholder=f"Redactors ({eg.get('redactors', 'secrets,pii,paths')})",
+                    id="cfg-egress-redactors",
+                    classes="config-input",
+                    value=eg.get("redactors", "secrets,pii,paths"),
+                )
+                yield Input(
+                    placeholder=f"Max return chars ({eg.get('max_chars', 4000)})",
+                    id="cfg-egress-max-chars",
+                    classes="config-input",
+                    value=str(eg.get("max_chars", 4000)),
+                )
+                yield Input(
+                    placeholder=f"Scan max chars ({eg.get('scan_max_chars', 2000000)})",
+                    id="cfg-egress-scan-max-chars",
+                    classes="config-input",
+                    value=str(eg.get("scan_max_chars", 2000000)),
+                )
+                yield Checkbox(
+                    "Enable egress audit logging (metadata only)",
+                    id="cfg-egress-audit-enabled",
+                    value=bool(eg.get("audit_enabled", True)),
+                )
+
                 paths = s.get("paths", {})
                 yield Label("Paths", classes="section-title")
                 yield Input(
@@ -743,6 +780,13 @@ class ConfigScreen(ModalScreen[dict | None]):
             "paths": {
                 "profiles_dir": self._val("#cfg-profiles-dir"),
                 "logs_dir": self._val("#cfg-logs-dir"),
+            },
+            "egress": {
+                "trusted_hosts": self._val("#cfg-egress-trusted-hosts"),
+                "redactors": self._val("#cfg-egress-redactors"),
+                "max_chars": self._int("#cfg-egress-max-chars", 4000),
+                "scan_max_chars": self._int("#cfg-egress-scan-max-chars", 2000000),
+                "audit_enabled": self._bool("#cfg-egress-audit-enabled"),
             },
             "voice": {
                 "whisper_model": self._val("#cfg-voice-whisper-model"),

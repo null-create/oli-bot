@@ -145,23 +145,59 @@ def make_dispatch_handler(agent: Agent, pool: AgentPool) -> Callable[[List[dict]
 
         now = datetime.now(timezone.utc).isoformat()
         runs: List[SubAgentRun] = []
+        dispatch_runs: List[SubAgentRun] = []
         for i, spec in enumerate(tasks):
-            runs.append(
-                SubAgentRun(
-                    task_id=f"run-{i + 1}",
-                    agent_name=str(spec.get("agent", "")),
-                    pool_name=str(spec.get("pool", "default")),
-                    task=str(spec.get("task", "")),
-                    started_at=now,
-                )
+            agent_name = str(spec.get("agent", ""))
+            pool_name = str(spec.get("pool", "default"))
+            task_text = str(spec.get("task", ""))
+            task_sensitivity = str(spec.get("sensitivity", "") or "")
+            run = SubAgentRun(
+                task_id=f"run-{i + 1}",
+                agent_name=agent_name,
+                pool_name=pool_name,
+                task=task_text,
+                started_at=now,
+                task_sensitivity=task_sensitivity,
             )
+            try:
+                sub_agent = pool.select_agent(pool_name, agent_name)
+                eg = getattr(sub_agent, "egress", None)
+                if eg is not None:
+                    run.data_sensitivity = eg.data_sensitivity.value
+                    run.egress = eg.policy.value
+                if task_sensitivity:
+                    from ..egress import parse_data_sensitivity
+                    req = parse_data_sensitivity(task_sensitivity)
+                    agent_sens = eg.data_sensitivity if eg is not None else parse_data_sensitivity("public")
+                    order = {"public":0,"internal":1,"confidential":2,"restricted":3}
+                    if order[req.value] > order[agent_sens.value]:
+                        run.status = "error"
+                        run.activity = "rejected: task sensitivity exceeds agent policy"
+                        run.egress_text = (
+                            f"Error: task sensitivity '{req.value}' exceeds agent '{agent_name}' "
+                            f"data_sensitivity '{agent_sens.value}'"
+                        )
+                        run.full_text = run.egress_text
+                        runs.append(run)
+                        continue
+            except Exception:
+                pass
+            runs.append(run)
+            dispatch_runs.append(run)
 
-        return await run_agent_dispatch(
-            pool=pool,
-            runs=runs,
-            tools=sub_tools,
-            confirm_callback=get_active_confirm(),
-            event_sink=agent.mcp_manager.sub_agent_queue,
-        )
+        aggregated = ""
+        if dispatch_runs:
+            aggregated = await run_agent_dispatch(
+                pool=pool,
+                runs=dispatch_runs,
+                tools=sub_tools,
+                confirm_callback=get_active_confirm(),
+                event_sink=agent.mcp_manager.sub_agent_queue,
+            )
+        rejected = [r for r in runs if r not in dispatch_runs]
+        if rejected:
+            rej_text = "\n\n".join(f"## {r.agent_name}\n{r.egress_text}" for r in rejected)
+            aggregated = (rej_text + ("\n\n" + aggregated if aggregated else "")).strip()
+        return aggregated
 
     return _dispatch_tasks

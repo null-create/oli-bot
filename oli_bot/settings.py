@@ -62,6 +62,13 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
         "agent_pool_size": 5,
         "agents_yaml": "",
     },
+    "egress": {
+        "trusted_hosts": "",
+        "redactors": "secrets,pii,paths",
+        "max_chars": 4000,
+        "scan_max_chars": 2000000,
+        "audit_enabled": True,
+    },
     "logging": {
         "log_level": "INFO",
         "log_file": "logs/backend.ndjson",
@@ -147,6 +154,11 @@ SETTINGS_FLAT_MAP: dict[str, tuple[str, str]] = {
     "max_write_chars": ("model_params", "max_write_chars"),
     "dry_run": ("model_params", "dry_run"),
     "offline_mode": ("model_params", "offline_mode"),
+    "egress_trusted_hosts": ("egress", "trusted_hosts"),
+    "egress_redactors": ("egress", "redactors"),
+    "egress_max_chars": ("egress", "max_chars"),
+    "egress_scan_max_chars": ("egress", "scan_max_chars"),
+    "egress_audit_enabled": ("egress", "audit_enabled"),
     "use_oauth": ("model_params", "use_oauth"),
     "use_agent_pool": ("model_params", "use_agent_pool"),
     "agent_pool_size": ("model_params", "agent_pool_size"),
@@ -206,6 +218,11 @@ ENV_TO_SETTINGS: dict[str, str] = {
     "OLI_MAX_WRITE_CHARS": "model_params.max_write_chars",
     "OLI_DRY_RUN": "model_params.dry_run",
     "OLI_OFFLINE_MODE": "model_params.offline_mode",
+    "OLI_EGRESS_TRUSTED_HOSTS": "egress.trusted_hosts",
+    "OLI_EGRESS_REDACTORS": "egress.redactors",
+    "OLI_EGRESS_MAX_CHARS": "egress.max_chars",
+    "OLI_EGRESS_SCAN_MAX_CHARS": "egress.scan_max_chars",
+    "OLI_EGRESS_AUDIT_ENABLED": "egress.audit_enabled",
     "OLI_USE_OAUTH": "model_params.use_oauth",
     "OLI_USE_AGENT_POOL": "model_params.use_agent_pool",
     "OLI_AGENT_POOL_SIZE": "model_params.agent_pool_size",
@@ -390,6 +407,7 @@ class SettingsManager:
             )
         else:
             hf_remote = bool(hf_remote_raw)
+        eg = settings.get("egress", {})
         return AppConfig(
             _env_file=None,
             backend=settings.get("backend", "ollama"),
@@ -431,6 +449,11 @@ class SettingsManager:
             max_write_chars=mp.get("max_write_chars", 100000),
             dry_run=mp.get("dry_run", False),
             offline_mode=mp.get("offline_mode", True),
+            egress_trusted_hosts=eg.get("trusted_hosts", ""),
+            egress_redactors=eg.get("redactors", "secrets,pii,paths"),
+            egress_max_chars=int(eg.get("max_chars", 4000) or 4000),
+            egress_scan_max_chars=int(eg.get("scan_max_chars", 2_000_000) or 2_000_000),
+            egress_audit_enabled=bool(eg.get("audit_enabled", True)),
             use_oauth=mp.get("use_oauth", False),
             use_agent_pool=mp.get("use_agent_pool", False),
             agent_pool_size=mp.get("agent_pool_size", 5),
@@ -503,6 +526,12 @@ class SettingsManager:
         settings["model_params"]["dry_run"] = config.dry_run
         settings["model_params"]["offline_mode"] = config.offline_mode
         settings["model_params"]["use_oauth"] = config.use_oauth
+        settings.setdefault("egress", {})
+        settings["egress"]["trusted_hosts"] = config.egress_trusted_hosts
+        settings["egress"]["redactors"] = config.egress_redactors
+        settings["egress"]["max_chars"] = config.egress_max_chars
+        settings["egress"]["scan_max_chars"] = config.egress_scan_max_chars
+        settings["egress"]["audit_enabled"] = config.egress_audit_enabled
         settings["logging"]["log_level"] = config.log_level
         settings["logging"]["log_file"] = config.log_file
         settings["api_server"]["host"] = config.api_host

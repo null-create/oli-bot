@@ -172,6 +172,8 @@ class SubAgentStarted:
     agent_name: str
     pool_name: str
     task: str
+    data_sensitivity: str = "public"
+    egress: str = "unrestricted"
 
 
 @dataclass
@@ -194,6 +196,10 @@ class SubAgentCompleted:
     full_text: str
     # Most recent todo list written by the sub-agent, if any.
     todos: List[dict] = field(default_factory=list)
+    data_sensitivity: str = "public"
+    egress: str = "unrestricted"
+    egress_withheld: bool = False
+    redactions: Dict[str, int] = field(default_factory=dict)
 
 
 @dataclass
@@ -262,6 +268,11 @@ class SubAgentRun:
     work in real time. ``status`` is one of ``running``, ``done``, ``error``.
     ``todos`` holds the most recent todo list written by the sub-agent via
     ``builtin__todowrite``; the tree node UI reflects this in real time.
+
+    Egress fields:
+    - ``raw_full_text`` retains the local/raw final text for TUI display.
+    - ``egress_text`` is the safe text that may cross into dispatch result,
+      API frames, and persisted activity.
     """
 
     task_id: str
@@ -274,6 +285,13 @@ class SubAgentRun:
     full_text: str = ""
     started_at: str = ""
     todos: List[dict] = field(default_factory=list)
+    data_sensitivity: str = "public"
+    egress: str = "unrestricted"
+    task_sensitivity: str = ""
+    raw_full_text: str = ""
+    egress_text: str = ""
+    egress_withheld: bool = False
+    redactions: Dict[str, int] = field(default_factory=dict)
 
 
 class AgentRole(Enum):

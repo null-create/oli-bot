@@ -23,6 +23,17 @@ from .config import AppConfig, configs
 from .mcp_client import MCPClientManager
 from .profiles.manager import ProfileData, ProfileManager
 from .profiles.permissions import ProfilePermissionEnforcer
+from .egress import (
+    EgressConfig,
+    EgressPolicy,
+    TrustZone,
+    apply_egress,
+    audit_egress,
+    classify_backend,
+    redact_text,
+    requires_local_backend,
+    resolve_egress,
+)
 from .models import (
     ToolCallExecuting,
     ToolCallResult,
@@ -178,6 +189,7 @@ class Agent:
         profile_manager: Optional[ProfileManager] = None,
         profile_name: str = "default",
         config: Optional[AppConfig] = None,
+        egress: Optional[EgressConfig] = None,
     ):
         """Initialize the Agent with the given backend and MCP manager."""
         self.config = config or AppConfig()
@@ -189,6 +201,7 @@ class Agent:
         self._profile_name = profile_name
         self._profile_data: ProfileData | None = None
         self._generating = False
+        self.egress = egress or EgressConfig()
         self._load_initial_profile()
 
     @property
@@ -826,46 +839,139 @@ def _expand_env(
     return expanded or None
 
 
+def _redact_event_for_sink(event: AgentEvent, egress: EgressConfig, agent_name: str) -> AgentEvent | None:
+    """Return a safe version of an inner sub-agent event for non-local sinks."""
+    if egress.policy == EgressPolicy.UNRESTRICTED:
+        return event
+    if egress.policy == EgressPolicy.LOCAL_ONLY:
+        if isinstance(event, (StreamChunk, ThinkingChunk, AssistantResponse)):
+            return None
+        if isinstance(event, ToolCallExecuting):
+            return ToolCallExecuting(name=event.name, parameters={"_egress": "redacted"})
+        if isinstance(event, ToolCallResult):
+            return ToolCallResult(name=event.name, result="[tool result withheld by local-only egress]")
+        if isinstance(event, Error):
+            decision = apply_egress(event.message, egress, agent_name=agent_name, error=True, status="error")
+            return Error(decision.text)
+        if isinstance(event, Done):
+            decision = apply_egress(event.full_text, egress, agent_name=agent_name, status="done")
+            return Done(full_text=decision.text, activity=None)
+        return event
+
+    # redact-on-return
+    if isinstance(event, StreamChunk):
+        return None
+    if isinstance(event, ThinkingChunk):
+        # Raw thinking is not forwarded for non-unrestricted policies.
+        return None
+    if isinstance(event, AssistantResponse):
+        red = apply_egress(event.content, egress, agent_name=agent_name)
+        return AssistantResponse(red.text)
+    if isinstance(event, ToolCallExecuting):
+        try:
+            raw = json.dumps(event.parameters, ensure_ascii=False)
+        except Exception:
+            raw = str(event.parameters)
+        red = apply_egress(raw, egress, agent_name=agent_name)
+        return ToolCallExecuting(name=event.name, parameters={"_redacted": red.text})
+    if isinstance(event, ToolCallResult):
+        red = apply_egress(event.result, egress, agent_name=agent_name)
+        return ToolCallResult(name=event.name, result=red.text)
+    if isinstance(event, Error):
+        red = apply_egress(event.message, egress, agent_name=agent_name, error=True, status="error")
+        return Error(red.text)
+    if isinstance(event, Done):
+        red = apply_egress(event.full_text, egress, agent_name=agent_name, status="done")
+        return Done(full_text=red.text, activity=None)
+    return event
+
+
+def _sanitize_label(text: str, egress: EgressConfig, agent_name: str) -> str:
+    """Sanitize small metadata labels for safe sinks."""
+    if egress.policy == EgressPolicy.UNRESTRICTED:
+        return text
+    if egress.policy == EgressPolicy.LOCAL_ONLY:
+        return "[withheld by local-only egress]"
+    try:
+        redacted, _counts, _trunc = redact_text(text or "", egress.redactors, scan_max_chars=egress.scan_max_chars)
+        return redacted
+    except Exception:
+        return "[redacted]"
+
+
+def _sanitize_todos_for_egress(todos: list[dict], egress: EgressConfig, agent_name: str) -> list[dict]:
+    if egress.policy == EgressPolicy.UNRESTRICTED:
+        return list(todos)
+    if egress.policy == EgressPolicy.LOCAL_ONLY:
+        return [{"content": f"{len(todos)} todo item(s) withheld by local-only egress", "status": "pending", "priority": "medium"}] if todos else []
+    safe: list[dict] = []
+    for t in todos:
+        if not isinstance(t, dict):
+            continue
+        content = _sanitize_label(str(t.get("content", "")), egress, agent_name)
+        safe.append({**t, "content": content})
+    return safe
+
+
+def _safe_progress_activity(activity: str, egress: EgressConfig, agent_name: str) -> str:
+    if egress.policy == EgressPolicy.UNRESTRICTED:
+        return activity
+    lowered = (activity or "").lower()
+    if lowered.startswith("calling "):
+        name = activity[len("calling "):].strip()
+        return f"calling {name}" if name else "calling tool"
+    if lowered.startswith("tool result"):
+        name = activity[len("tool result:"):].strip() if ":" in activity else ""
+        return f"tool result: {name}" if name else "tool result"
+    if lowered.startswith("error"):
+        return "error"
+    if lowered.startswith("streaming"):
+        return "streaming..."
+    if lowered.startswith("thinking"):
+        return "thinking..."
+    if lowered in {"done", "queued"}:
+        return activity
+    return _sanitize_label(activity, egress, agent_name)
+
+
 async def stream_sub_agent_run(
     run: SubAgentRun,
     events: AsyncIterator[AgentEvent],
     event_sink: Optional["asyncio.Queue"] = None,
+    egress: Optional[EgressConfig] = None,
 ) -> str:
     """Consume a sub-agent's event stream into a ``SubAgentRun``.
 
-    Every event is appended to ``run.events`` in arrival order so the TUI can
-    render the work live; ``run.activity`` / ``run.status`` track progress.
-    When ``event_sink`` is provided, sub-agent lifecycle and inner events are
-    pushed onto the queue so an outer consumer (e.g. the API WebSocket relay)
-    can stream them live alongside the root agent's own events.
-    Returns the final assistant text (``Done.full_text``), mirroring the
-    previous dispatch contract of ``Agent.process()``.
+    Raw events are always appended to ``run.events`` for the local TUI.
+    Safe projections are emitted to ``event_sink`` and returned to callers.
     """
+    egress = egress or EgressConfig()
+    run.data_sensitivity = egress.data_sensitivity.value
+    run.egress = egress.policy.value
 
     async def emit(event: AgentEvent) -> None:
         if event_sink is not None:
             await event_sink.put(event)
 
+    started_task = run.task
+    if egress.policy != EgressPolicy.UNRESTRICTED:
+        started_task = apply_egress(run.task, egress, agent_name=run.agent_name).text
     await emit(
         SubAgentStarted(
             task_id=run.task_id,
             agent_name=run.agent_name,
             pool_name=run.pool_name,
-            task=run.task,
+            task=started_task,
+            data_sensitivity=egress.data_sensitivity.value,
+            egress=egress.policy.value,
         )
     )
 
-    full_text = ""
+    raw_full_text = ""
+    raw_error = ""
     async for event in events:
         run.events.append(event)
-        if event_sink is not None:
-            await emit(
-                SubAgentEvent(
-                    task_id=run.task_id,
-                    agent_name=run.agent_name,
-                    event=event,
-                )
-            )
+
         if isinstance(event, StreamChunk):
             run.activity = "streaming..."
         elif isinstance(event, ThinkingChunk):
@@ -879,30 +985,81 @@ async def stream_sub_agent_run(
         elif isinstance(event, Error):
             run.status = "error"
             run.activity = f"error: {event.message}"
+            raw_error = event.message
         elif isinstance(event, Done):
             run.status = "done"
             run.activity = "done"
+            raw_full_text = event.full_text
             run.full_text = event.full_text
-            full_text = event.full_text
+            run.raw_full_text = event.full_text
+
+        if egress.policy == EgressPolicy.UNRESTRICTED:
+            if event_sink is not None:
+                await emit(
+                    SubAgentEvent(
+                        task_id=run.task_id,
+                        agent_name=run.agent_name,
+                        event=event,
+                    )
+                )
+        else:
+            safe_inner = _redact_event_for_sink(event, egress, run.agent_name)
+            if safe_inner is not None and not (
+                egress.policy == EgressPolicy.REDACT_ON_RETURN and isinstance(event, Done)
+            ):
+                if event_sink is not None:
+                    await emit(
+                        SubAgentEvent(
+                            task_id=run.task_id,
+                            agent_name=run.agent_name,
+                            event=safe_inner,
+                        )
+                    )
+
         await emit(
             SubAgentProgress(
                 task_id=run.task_id,
                 agent_name=run.agent_name,
-                activity=run.activity,
+                activity=_safe_progress_activity(run.activity, egress, run.agent_name),
                 status=run.status,
             )
         )
+
+    if run.status == "error" and not raw_full_text:
+        decision = apply_egress(raw_error or "sub-agent error", egress, agent_name=run.agent_name, error=True, status="error")
+    else:
+        decision = apply_egress(raw_full_text, egress, agent_name=run.agent_name, status=run.status or "done")
+    safe_todos = _sanitize_todos_for_egress(list(run.todos), egress, run.agent_name)
+
+    run.egress_text = decision.text
+    run.egress_withheld = decision.withheld
+    run.redactions = dict(decision.redactions)
+    if egress.policy != EgressPolicy.UNRESTRICTED:
+        run.raw_full_text = raw_full_text
+        run.full_text = decision.text
+        if event_sink is not None and egress.policy == EgressPolicy.REDACT_ON_RETURN and run.status != "error":
+            await emit(
+                SubAgentEvent(
+                    task_id=run.task_id,
+                    agent_name=run.agent_name,
+                    event=AssistantResponse(decision.text),
+                )
+            )
 
     await emit(
         SubAgentCompleted(
             task_id=run.task_id,
             agent_name=run.agent_name,
             status=run.status,
-            full_text=run.full_text,
-            todos=list(run.todos),
+            full_text=decision.text,
+            todos=safe_todos,
+            data_sensitivity=egress.data_sensitivity.value,
+            egress=egress.policy.value,
+            egress_withheld=decision.withheld,
+            redactions=dict(decision.redactions),
         )
     )
-    return full_text
+    return decision.text
 
 
 async def run_agent_dispatch(
@@ -918,18 +1075,17 @@ async def run_agent_dispatch(
     caller keeps a reference for its own UI tracking). Each run consumes its
     sub-agent's event stream via ``stream_sub_agent_run``; when ``event_sink``
     is given, sub-agent lifecycle events are pushed onto it as they happen.
-    Returns the aggregated ``## <agent>\\n<result>`` block used as the
+    Returns the aggregated ``## <agent>\n<result>`` block used as the
     ``dispatch`` tool result.
     """
 
     async def run_task(idx: int) -> tuple[str, str]:
         run = runs[idx]
-        # Tag the asyncio task context so _todowrite_handler knows which
-        # sub-agent run is active. asyncio.gather copies the context into each
-        # spawned Task, so concurrent sub-agents stay isolated.
         _current_sub_run.set(run)
+        egress = EgressConfig()
         try:
             sub_agent = pool.select_agent(run.pool_name, run.agent_name)
+            egress = getattr(sub_agent, "egress", EgressConfig()) or EgressConfig()
             sub_messages = [Message(role="user", content=run.task)]
             result = await stream_sub_agent_run(
                 run,
@@ -939,18 +1095,42 @@ async def run_agent_dispatch(
                     confirm_callback=confirm_callback,
                 ),
                 event_sink=event_sink,
+                egress=egress,
             )
+            if getattr(pool, "_config", None) is not None and getattr(pool._config, "egress_audit_enabled", True):
+                audit_egress(
+                    task_id=run.task_id,
+                    agent=run.agent_name,
+                    pool=run.pool_name,
+                    config=egress,
+                    backend_zone=classify_backend(sub_agent.backend, config=pool._config),
+                    decision="withheld" if run.egress_withheld else ("redacted" if egress.policy == EgressPolicy.REDACT_ON_RETURN else "allowed"),
+                    raw_chars=len(run.raw_full_text or run.full_text or ""),
+                    returned_chars=len(result or ""),
+                    redactions=run.redactions,
+                )
             return run.agent_name, result
         except Exception as e:
             logger.exception("Dispatched agent '%s' failed", run.agent_name)
             run.status = "error"
             run.activity = f"error: {e}"
+            try:
+                sub_agent = pool.select_agent(run.pool_name, run.agent_name)
+                egress = getattr(sub_agent, "egress", egress) or egress
+            except Exception:
+                pass
+            decision = apply_egress(str(e), egress, agent_name=run.agent_name, error=True, status="error")
+            safe_msg = decision.text
+            safe_activity = _safe_progress_activity("error", egress, run.agent_name)
+            run.egress_text = safe_msg
+            run.egress_withheld = decision.withheld
+            run.redactions = dict(decision.redactions)
             if event_sink is not None:
                 await event_sink.put(
                     SubAgentProgress(
                         task_id=run.task_id,
                         agent_name=run.agent_name,
-                        activity=run.activity,
+                        activity=safe_activity,
                         status="error",
                     )
                 )
@@ -959,11 +1139,30 @@ async def run_agent_dispatch(
                         task_id=run.task_id,
                         agent_name=run.agent_name,
                         status="error",
-                        full_text="",
-                        todos=list(run.todos),
+                        full_text=safe_msg,
+                        todos=_sanitize_todos_for_egress(list(run.todos), egress, run.agent_name),
+                        data_sensitivity=egress.data_sensitivity.value,
+                        egress=egress.policy.value,
+                        egress_withheld=decision.withheld,
+                        redactions=dict(decision.redactions),
                     )
                 )
-            return run.agent_name, f"Error: {e}"
+            if getattr(pool, "_config", None) is not None and getattr(pool._config, "egress_audit_enabled", True):
+                try:
+                    audit_egress(
+                        task_id=run.task_id,
+                        agent=run.agent_name,
+                        pool=run.pool_name,
+                        config=egress,
+                        backend_zone="unknown",
+                        decision="error",
+                        raw_chars=len(str(e)),
+                        returned_chars=len(safe_msg),
+                        redactions=decision.redactions,
+                    )
+                except Exception:
+                    pass
+            return run.agent_name, f"Error: {safe_msg}" if not safe_msg.startswith("Error:") else safe_msg
 
     results = await asyncio.gather(*(run_task(i) for i in range(len(runs))))
     return "\n\n".join(f"## {name}\n{text}" for name, text in results)
@@ -1004,6 +1203,17 @@ def register_dispatch_tool(
         f"{p}: {', '.join(agents)}" for p, agents in pool_agent_map.items() if agents
     )
 
+    egress_notes: list[str] = []
+    for p, names in pool_agent_map.items():
+        for name in names:
+            agent = pool.agent_pool.get(p, {}).get(name)
+            eg = getattr(agent, "egress", None)
+            if eg is not None and (eg.policy.value != "unrestricted" or eg.data_sensitivity.value != "public"):
+                egress_notes.append(f"{name}({eg.data_sensitivity.value},{eg.policy.value})")
+    egress_note = ""
+    if egress_notes:
+        egress_note = " Agent egress policies: " + ", ".join(egress_notes) + "."
+
     tool_description = (
         "Dispatch one or more tasks to specialist sub-agents to run "
         "CONCURRENTLY (in parallel, not sequentially). Use this instead "
@@ -1013,6 +1223,8 @@ def register_dispatch_tool(
             if has_multiple_pools
             else f"Available agents: {', '.join(all_agent_names)}"
         )
+        + egress_note
+        + " For non-unrestricted agents, results may be redacted or withheld (receipt only)."
     )
 
     agent_description = "Name of the sub-agent to run this task. " + (
@@ -1030,6 +1242,11 @@ def register_dispatch_tool(
         "task": {
             "type": "string",
             "description": "The task/instructions for this agent.",
+        },
+        "sensitivity": {
+            "type": "string",
+            "enum": ["public", "internal", "confidential", "restricted"],
+            "description": "Optional data sensitivity of this task. If set higher than the agent's declared data_sensitivity, the task is rejected before execution.",
         },
     }
 
@@ -1221,20 +1438,31 @@ class AgentPool:
                 backend_api_key = _expand_env(backend_cfg.get("api_key"), extra_env)
 
                 try:
+                    backend = create_model_backend(
+                        url=backend_url,
+                        backend_type=backend_type,
+                        model=model,
+                        api_key=backend_api_key,
+                        base_url=backend_url,
+                        config=self._config,
+                    )
+                    egress_cfg = resolve_egress(agent_config, backend=backend, config=self._config)
                     agent = Agent(
                         role=role,
-                        backend=create_model_backend(
-                            url=backend_url,
-                            backend_type=backend_type,
-                            model=model,
-                            api_key=backend_api_key,
-                            base_url=backend_url,
-                            config=self._config,
-                        ),
+                        backend=backend,
                         mcp_manager=self.mcp_manager,
                         config=self._config,
                         profile_name=profile_name,
+                        egress=egress_cfg,
                     )
+                except EgressPolicyError as e:
+                    logger.error(
+                        "Skipping agent '%s' in pool '%s': invalid egress policy: %s",
+                        role,
+                        pool_name,
+                        e,
+                    )
+                    continue
                 except Exception as e:
                     logger.error("Failed to build agent '%s': %s", role, e)
                     continue

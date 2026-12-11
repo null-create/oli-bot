@@ -146,6 +146,8 @@ def _event_to_frame(event: "AgentEvent") -> Dict[str, Any]:
                 "agent_name": event.agent_name,
                 "pool_name": event.pool_name,
                 "task": event.task,
+                "data_sensitivity": getattr(event, "data_sensitivity", "public"),
+                "egress": getattr(event, "egress", "unrestricted"),
             },
         }
     if isinstance(event, SubAgentProgress):
@@ -167,6 +169,10 @@ def _event_to_frame(event: "AgentEvent") -> Dict[str, Any]:
                 "status": event.status,
                 "full_text": event.full_text,
                 "todos": list(event.todos),
+                "data_sensitivity": getattr(event, "data_sensitivity", "public"),
+                "egress": getattr(event, "egress", "unrestricted"),
+                "egress_withheld": getattr(event, "egress_withheld", False),
+                "redactions": dict(getattr(event, "redactions", {}) or {}),
             },
         }
     logger.warning("Unknown agent event in websocket relay: %r", event)

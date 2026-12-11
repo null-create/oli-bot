@@ -145,6 +145,13 @@ class AppConfig(BaseSettings):
     # Offline mode: block network access for web tools and MCP
     offline_mode: bool = Field(default=True)
 
+    # Egress / sensitivity-aware routing (sub-agent return boundary)
+    egress_trusted_hosts: str = Field(default="")
+    egress_redactors: str = Field(default="secrets,pii,paths")
+    egress_max_chars: int = Field(default=4000)
+    egress_scan_max_chars: int = Field(default=2_000_000)
+    egress_audit_enabled: bool = Field(default=True)
+
     # Logging configuration
     log_level: str = Field(default="INFO")
     log_file: str = Field(default="logs/backend.ndjson")

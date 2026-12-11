@@ -104,6 +104,11 @@ class SubAgentViewScreen(ModalScreen[None]):
                     f"[dim]Task ·[/dim] {self._run.task}",
                     classes="subagent-message",
                 )
+                if getattr(self._run, "egress", "unrestricted") != "unrestricted":
+                    yield Static(
+                        f"[dim]Raw local view — egress policy '{self._run.egress}' applies to the dispatcher/API copy.[/dim]",
+                        classes="subagent-message",
+                    )
                 yield Static(classes="subagent-response", id="subagent-response")
                 with Vertical(id="subagent-tools"):
                     pass
@@ -153,8 +158,9 @@ class SubAgentViewScreen(ModalScreen[None]):
         if self._timer is not None:
             self._timer.stop()
             self._timer = None
-        if self._run.full_text:
-            self._response_text = self._run.full_text
+        raw = getattr(self._run, "raw_full_text", "") or self._run.full_text
+        if raw:
+            self._response_text = raw
             self._render_response()
         status_color = "green" if self._run.status == "done" else "red"
         self.query_one("#subagent-view-title", Label).update(
