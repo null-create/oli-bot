@@ -7,11 +7,17 @@ for agent pooling.
 
 import logging
 from contextvars import ContextVar, Token
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, List, Optional
 
-from ..agent import Agent, AgentPool, run_agent_dispatch
+from ..agent import (
+    Agent,
+    AgentPool,
+    _egress_for_run,
+    _sanitize_todos_for_egress,
+    prepare_dispatch_runs,
+    run_agent_dispatch,
+)
 from ..backends import ModelBackend, create_model_backend
 from ..config import AppConfig
 from ..mcp_client import MCPClientManager
@@ -95,6 +101,23 @@ def get_active_confirm() -> Callable[[str], Any]:
     return _ACTIVE_CONFIRM.get() or _api_confirm
 
 
+# Active turn's session id, set alongside the confirm callback so dispatch
+# audit records can carry it without threading it through every handler.
+_ACTIVE_SESSION: ContextVar[str] = ContextVar("oli_api_active_session", default="")
+
+
+def set_active_session(session_id: Optional[str]) -> Token:
+    return _ACTIVE_SESSION.set(str(session_id or ""))
+
+
+def reset_active_session(token: Token) -> None:
+    _ACTIVE_SESSION.reset(token)
+
+
+def get_active_session() -> str:
+    return _ACTIVE_SESSION.get() or ""
+
+
 # Note: the ``builtin__question`` tool needs an interactive human. The API
 # server never registers a question callback on ``BuiltinToolManager``, so a
 # call to it returns an error result telling the model to proceed on its own.
@@ -115,11 +138,17 @@ def _wire_todo_relay(agent: Agent) -> None:
         agent.mcp_manager.pending_todos.append({"todos": list(todos)})
 
     def _on_sub_todos_changed(run: SubAgentRun, todos: list) -> None:
+        # Non-unrestricted sub-agents must not leak raw todo text into the
+        # WebSocket relay (and thus into the browser/session projection).
+        egress = _egress_for_run(run)
+        safe_todos = _sanitize_todos_for_egress(list(todos), egress, run.agent_name)
         agent.mcp_manager.pending_todos.append(
             {
-                "todos": list(todos),
+                "todos": safe_todos,
                 "task_id": run.task_id,
                 "agent_name": run.agent_name,
+                "data_sensitivity": egress.data_sensitivity.value,
+                "egress": egress.policy.value,
             }
         )
 
@@ -143,25 +172,28 @@ def make_dispatch_handler(agent: Agent, pool: AgentPool) -> Callable[[List[dict]
         available_tools = await agent.mcp_manager.get_available_tools()
         sub_tools = [t for t in available_tools if t.get("name") != "builtin__dispatch"]
 
-        now = datetime.now(timezone.utc).isoformat()
-        runs: List[SubAgentRun] = []
-        for i, spec in enumerate(tasks):
-            runs.append(
-                SubAgentRun(
-                    task_id=f"run-{i + 1}",
-                    agent_name=str(spec.get("agent", "")),
-                    pool_name=str(spec.get("pool", "default")),
-                    task=str(spec.get("task", "")),
-                    started_at=now,
-                )
-            )
-
-        return await run_agent_dispatch(
-            pool=pool,
-            runs=runs,
-            tools=sub_tools,
-            confirm_callback=get_active_confirm(),
+        # Shared validation: builds run records, rejects sensitivity
+        # mismatches before execution, and emits safe lifecycle events.
+        runs, dispatch_runs = await prepare_dispatch_runs(
+            tasks,
+            pool,
             event_sink=agent.mcp_manager.sub_agent_queue,
         )
+
+        aggregated = ""
+        if dispatch_runs:
+            aggregated = await run_agent_dispatch(
+                pool=pool,
+                runs=dispatch_runs,
+                tools=sub_tools,
+                confirm_callback=get_active_confirm(),
+                event_sink=agent.mcp_manager.sub_agent_queue,
+                session_id=get_active_session(),
+            )
+        rejected = [r for r in runs if r not in dispatch_runs]
+        if rejected:
+            rej_text = "\n\n".join(f"## {r.agent_name}\n{r.egress_text}" for r in rejected)
+            aggregated = (rej_text + ("\n\n" + aggregated if aggregated else "")).strip()
+        return aggregated
 
     return _dispatch_tasks

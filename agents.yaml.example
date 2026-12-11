@@ -4,6 +4,7 @@ agent-pools:
       The default agent pool for the system. Used to route tasks to subagents by the root orchestration agent. 
       This pool is used when no specific agent pool is specified for a task.
     agents:
+      # Plain public agent: results return verbatim (unrestricted, the default).
       - name: analyst-agent
         model: gemma4:12b
         profile: analyst
@@ -11,6 +12,7 @@ agent-pools:
           type: ollama
           base_url: http://localhost:11434
 
+      # Public agent on a hosted backend.
       - name: reviewer-agent
         model: gpt-5-nano
         profile: reviewer
@@ -19,6 +21,7 @@ agent-pools:
           base_url: https://api.openai.com/v1
           api_key: ${OLI_OPENAI_API_KEY}
 
+      # Public agent on HuggingFace.
       - name: researcher-agent
         model: Qwen/Qwen3.6-27B
         profile: researcher
@@ -26,3 +29,33 @@ agent-pools:
           type: huggingface
           base_url: https://api-inference.huggingface.co
           api_key: ${OLI_HUGGINGFACE_API_KEY}
+
+  - name: sensitive
+    description: |
+      Privacy-tiered pool. Sensitive work stays on a local backend, loses
+      network-capable tools, and only a redacted (or withheld) projection is
+      allowed back into the root agent's context.
+    agents:
+      # `confidential` implies redact-on-return and requires a local/trusted
+      # backend. Secrets/PII/paths are stripped from the returned text; the TUI
+      # sub-agent viewer still shows the raw local output.
+      - name: confidential-analyst
+        model: qwen2.5:14b
+        profile: analyst
+        data_sensitivity: confidential
+        backend:
+          type: ollama
+          base_url: http://localhost:11434
+          trust_zone: local
+
+      # `restricted` implies local-only: the root/API/session only receive a
+      # receipt (character counts + withheld flag), never the output.
+      - name: vault
+        model: qwen2.5:14b
+        profile: analyst
+        data_sensitivity: restricted
+        egress: local-only
+        backend:
+          type: ollama
+          base_url: http://localhost:11434
+          trust_zone: local

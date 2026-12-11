@@ -276,10 +276,10 @@ inbound message:
 | `cleared`             | `{}` — history reset (reply to `action: clear`)                |
 | `permission_request`  | `{"id", "description", "options", "default", "timeout"}` — reply required |
 | `permission_timeout`  | `{"id"}` — the prompt timed out and resolved to deny           |
-| `sub_agent_started`   | `{"task_id", "agent_name", "pool_name", "task"}`               |
+| `sub_agent_started`   | `{"task_id", "agent_name", "pool_name", "task", "data_sensitivity", "egress"}` |
 | `sub_agent_progress`  | `{"task_id", "agent_name", "activity", "status"}`              |
-| `sub_agent_completed` | `{"task_id", "agent_name", "status", "full_text"}`             |
-| `todo`                | `{"todos": [...]}` (root) or with `task_id`/`agent_name` (sub) |
+| `sub_agent_completed` | `{"task_id", "agent_name", "status", "full_text", "todos", "data_sensitivity", "egress", "egress_withheld", "redactions"}` |
+| `todo`                | `{"todos": [...]}` (root) or with `task_id`/`agent_name`/`data_sensitivity`/`egress` (sub) |
 
 #### Permissions
 
@@ -316,7 +316,16 @@ Sub-agent activity is relayed live while a `dispatch` tool call is in flight:
 frames carry the same shape as above (`text_chunk`, `tool_call_executing`,
 …) with `task_id` and `agent_name` attached so the client can demux by run.
 `todo` frames are emitted whenever `builtin__todowrite` updates a task list —
-the root list has no `task_id`; a sub-agent's list adds `task_id`/`agent_name`.
+the root list has no `task_id`; a sub-agent's list adds `task_id`/`agent_name`
+plus its egress metadata.
+
+Non-unrestricted sub-agents (`redact-on-return` / `local-only`, derived from
+`data_sensitivity`/`egress` in `agents.yaml`) never stream raw text over the
+API. Their `sub_agent_*` frames and `todo` frames carry only the redacted
+projection or the receipt (`egress_withheld: true`), and the completed frame's
+`redactions` map reports counts by redactor. Raw output is local to the TUI's
+sub-agent viewer. The same policy governs the root tool result returned to the
+model and the turn activity persisted in session JSON.
 
 Example client:
 

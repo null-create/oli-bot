@@ -61,6 +61,10 @@ class SubAgentRecord:
     text: str = ""
     tool_calls: List[Dict[str, Any]] = field(default_factory=list)
     todos: List[dict] = field(default_factory=list)
+    data_sensitivity: str = "public"
+    egress: str = "unrestricted"
+    egress_withheld: bool = False
+    redactions: Dict[str, int] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -74,6 +78,10 @@ class SubAgentRecord:
             "text": self.text,
             "tool_calls": self.tool_calls,
             "todos": self.todos,
+            "data_sensitivity": self.data_sensitivity,
+            "egress": self.egress,
+            "egress_withheld": self.egress_withheld,
+            "redactions": dict(self.redactions),
         }
 
 
@@ -153,6 +161,8 @@ class TurnActivity:
                 pool_name=event.pool_name,
                 task=event.task,
                 status="running",
+                data_sensitivity=getattr(event, "data_sensitivity", "public"),
+                egress=getattr(event, "egress", "unrestricted"),
             )
             self._sub_agents.append(record)
             self._sub_agents_by_id[event.task_id] = record
@@ -176,6 +186,10 @@ class TurnActivity:
                 record.full_text = event.full_text
                 if event.todos:
                     record.todos = list(event.todos)
+                record.data_sensitivity = getattr(event, "data_sensitivity", record.data_sensitivity)
+                record.egress = getattr(event, "egress", record.egress)
+                record.egress_withheld = getattr(event, "egress_withheld", False)
+                record.redactions = dict(getattr(event, "redactions", {}) or {})
             return
 
     @staticmethod

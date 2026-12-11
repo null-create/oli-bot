@@ -12,7 +12,9 @@ from ..convert import _event_to_frame
 from ..harness import (
     _api_confirm,
     reset_active_confirm,
+    reset_active_session,
     set_active_confirm,
+    set_active_session,
 )
 from ..permissions import PermissionBroker
 from ...activity import attach_turn_activity
@@ -53,9 +55,11 @@ async def _run_turn(
     # on the lock still needs to roll the turn back and terminate the client.
     partial_text = ""
     token = None
+    session_token = None
     try:
         async with lock:
             token = set_active_confirm(confirm_callback)
+            session_token = set_active_session(connection_session_id)
             try:
                 try:
                     tools = await _resolve_tools(agent)
@@ -117,6 +121,9 @@ async def _run_turn(
                     logger.exception("Agent process failed over websocket: %s", e)
                     await send({"type": "error", "data": {"message": str(e)}})
             finally:
+                if session_token is not None:
+                    reset_active_session(session_token)
+                    session_token = None
                 if token is not None:
                     reset_active_confirm(token)
                     token = None

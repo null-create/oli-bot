@@ -64,6 +64,7 @@ from .agent import (
     register_dispatch_tool,
     run_agent_dispatch,
     stream_sub_agent_run,
+    prepare_dispatch_runs,
     sanitize_tool_history,
     ThinkingChunk,
     ToolCallExecuting,
@@ -3056,29 +3057,36 @@ class OliBot(App):
         available_tools = await self.mcp_manager.get_available_tools()
         sub_tools = [t for t in available_tools if t.get("name") != "builtin__dispatch"]
 
-        now = datetime.now(timezone.utc).isoformat()
-        self._sub_runs = []
-        for i, spec in enumerate(tasks):
-            self._sub_runs.append(
-                SubAgentRun(
-                    task_id=f"run-{i + 1}",
-                    agent_name=str(spec.get("agent", "")),
-                    pool_name=str(spec.get("pool", "default")),
-                    task=str(spec.get("task", "")),
-                    started_at=now,
-                )
-            )
+        # Shared validation lives in agent.prepare_dispatch_runs: it builds
+        # run records, validates task sensitivity, emits safe lifecycle events
+        # for rejected tasks, and returns the runnable subset in task order.
+        runs, dispatch_runs = await prepare_dispatch_runs(
+            tasks,
+            self.agent_pool,
+            event_sink=self.mcp_manager.sub_agent_queue,
+        )
+        self._sub_runs = runs
+
         self._sync_sub_agent_tree()
         self._start_sub_tree_timer()
 
         try:
-            aggregated = await run_agent_dispatch(
-                pool=self.agent_pool,
-                runs=self._sub_runs,
-                tools=sub_tools,
-                confirm_callback=self._permission_callback,
-                event_sink=self.mcp_manager.sub_agent_queue,
-            )
+            if dispatch_runs:
+                aggregated = await run_agent_dispatch(
+                    pool=self.agent_pool,
+                    runs=dispatch_runs,
+                    tools=sub_tools,
+                    confirm_callback=self._permission_callback,
+                    event_sink=self.mcp_manager.sub_agent_queue,
+                    session_id=self.current_session_id,
+                )
+            else:
+                aggregated = ""
+            # Merge pre-rejected runs (not dispatched) into the result.
+            rejected = [r for r in runs if r not in dispatch_runs]
+            if rejected:
+                rej_text = "\n\n".join(f"## {r.agent_name}\n{r.egress_text}" for r in rejected)
+                aggregated = (rej_text + ("\n\n" + aggregated if aggregated else "")).strip()
         finally:
             self._sync_sub_agent_tree()
             self._stop_sub_tree_timer()
@@ -3091,7 +3099,16 @@ class OliBot(App):
             "error": "[bold red]✗[/bold red] error",
         }.get(run.status, run.status)
         activity = run.activity or "queued"
-        label = f"{run.agent_name}  {status}  [dim]({activity})[/dim]"
+        egress_badge = ""
+        sensitivity = getattr(run, "data_sensitivity", "public") or "public"
+        policy = getattr(run, "egress", "unrestricted") or "unrestricted"
+        if policy == "local-only":
+            egress_badge = f" [magenta][{sensitivity}/local-only][/magenta]"
+        elif policy == "redact-on-return":
+            egress_badge = f" [yellow][{sensitivity}/redacted][/yellow]"
+        elif sensitivity != "public":
+            egress_badge = f" [cyan][{sensitivity}][/cyan]"
+        label = f"{run.agent_name}{egress_badge}  {status}  [dim]({activity})[/dim]"
         if run.todos:
             total = len(run.todos)
             done = sum(1 for t in run.todos if t.get("status") == "completed")

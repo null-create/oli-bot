@@ -85,7 +85,7 @@ def test_records_error_status():
         text = await stream_sub_agent_run(run, events())
         assert run.status == "error"
         assert run.activity == "error: boom"
-        assert text == ""
+        assert text == "boom"
 
     asyncio.run(scenario())
 

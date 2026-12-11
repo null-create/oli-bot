@@ -137,6 +137,65 @@ def test_voice_env_coercion(tmp_path, monkeypatch):
     assert cfg.voice_vad_aggressiveness == 1
 
 
+def test_egress_settings_round_trip(tmp_path):
+    mgr = SettingsManager(config_dir=tmp_path)
+    cfg = AppConfig(
+        _env_file=None,
+        egress_trusted_hosts="gpu-box,http://10.0.0.5:11434",
+        egress_redactors="secrets,pii,entropy",
+        egress_max_chars=1234,
+        egress_scan_max_chars=5678,
+        egress_audit_enabled=False,
+    )
+    settings = mgr.from_appconfig(cfg)
+    assert settings["egress"] == {
+        "trusted_hosts": "gpu-box,http://10.0.0.5:11434",
+        "redactors": "secrets,pii,entropy",
+        "max_chars": 1234,
+        "scan_max_chars": 5678,
+        "audit_enabled": False,
+    }
+    back = mgr.to_appconfig(settings)
+    assert back.egress_trusted_hosts == cfg.egress_trusted_hosts
+    assert back.egress_redactors == cfg.egress_redactors
+    assert back.egress_max_chars == 1234
+    assert back.egress_scan_max_chars == 5678
+    assert back.egress_audit_enabled is False
+
+
+def test_egress_env_coercion(tmp_path, monkeypatch):
+    monkeypatch.setenv("OLI_EGRESS_TRUSTED_HOSTS", "gpu-box")
+    monkeypatch.setenv("OLI_EGRESS_REDACTORS", "secrets,paths")
+    monkeypatch.setenv("OLI_EGRESS_MAX_CHARS", "999")
+    monkeypatch.setenv("OLI_EGRESS_SCAN_MAX_CHARS", "888")
+    monkeypatch.setenv("OLI_EGRESS_AUDIT_ENABLED", "false")
+    mgr = SettingsManager(config_dir=tmp_path)
+    cfg = mgr.to_appconfig(mgr.load())
+    assert cfg.egress_trusted_hosts == "gpu-box"
+    assert cfg.egress_redactors == "secrets,paths"
+    assert cfg.egress_max_chars == 999
+    assert cfg.egress_scan_max_chars == 888
+    assert cfg.egress_audit_enabled is False
+
+
+def test_egress_defaults(monkeypatch):
+    for name in (
+        "OLI_EGRESS_TRUSTED_HOSTS",
+        "OLI_EGRESS_REDACTORS",
+        "OLI_EGRESS_MAX_CHARS",
+        "OLI_EGRESS_SCAN_MAX_CHARS",
+        "OLI_EGRESS_AUDIT_ENABLED",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    cfg = AppConfig(_env_file=None)
+    assert cfg.egress_trusted_hosts == ""
+    assert cfg.egress_redactors == "secrets,pii,paths"
+    assert cfg.egress_max_chars == 4000
+    assert cfg.egress_scan_max_chars == 2_000_000
+    assert cfg.egress_audit_enabled is True
+
+
+
 def test_settings_manager_created_file_uses_source_defaults(tmp_path):
     mgr = SettingsManager(config_dir=tmp_path)
     source = AppConfig(

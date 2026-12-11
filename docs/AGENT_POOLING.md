@@ -84,7 +84,9 @@ Each agent:
 | `name`    | Agent identifier used by the `dispatch` tool. Names `root-agent`/`root` are **excluded** — they represent the primary chat agent, not a delegate target.                                                                                                  |
 | `model`   | Model name for this agent. Required.                                                                                                                                                                                                                      |
 | `profile` | Optional profile name (default `"default"`). Sub-agents are built against a named profile — `profile_name` — and branch on it. Duplicate `name` entries within a pool are warned about (`logger.warning`) and the later entry overwrites the earlier one. |
-| `backend` | Nested backend config — `type`, optional `base_url`, optional `api_key`. Required `type`.                                                                                                                                                                 |
+| `backend` | Nested backend config — `type`, optional `base_url`, optional `api_key`, optional `trust_zone`. Required `type`.                                                                                                                                          |
+| `data_sensitivity` | Optional `public` (default), `internal`, `confidential`, or `restricted`. Raises the minimum return policy and, at `confidential`/`restricted`, requires a local backend.                                                                        |
+| `egress`  | Optional return policy: `unrestricted`, `redact-on-return`, or `local-only`. Cannot be weaker than the minimum implied by `data_sensitivity`. Invalid values skip the agent with a logged error.                                                       |
 
 ### Backend field
 
@@ -98,6 +100,12 @@ provided. This lets each pooled agent target its own vendor/credentials
 independent of the app-wide backend settings — e.g. a `researcher` running on
 a local Ollama server while the root agent talks to a hosted OpenAI-compatible
 endpoint.
+
+`backend.trust_zone` optionally overrides backend classification for egress
+purposes: `local`, `trusted`, or `remote`. Without an override, loopback URLs
+are local, a host in `egress_trusted_hosts` is trusted, and everything else
+(including RFC1918 hosts) is remote. A `confidential`/`restricted` agent or a
+`local-only` policy is rejected at startup when its backend resolves to remote.
 
 ## Environment variable expansion
 
@@ -124,6 +132,83 @@ A pool with zero agents, or more agents than `agent_pool_size`, raises a
 `ValueError` at startup. Invalid entries (missing `name`, `model`, or
 `backend.type`) are logged and skipped rather than aborting the build.
 
+## Egress / data sensitivity
+
+By default an agent's output is returned to the root verbatim
+(`unrestricted`). `data_sensitivity` and `egress` narrow what may cross the
+sub-agent → root / API / session boundary:
+
+| `data_sensitivity` | Minimum return policy     | Backend requirement |
+| ------------------ | ------------------------- | ------------------- |
+| `public`           | `unrestricted`            | any                 |
+| `internal`         | `unrestricted`            | any                 |
+| `confidential`     | `redact-on-return`        | local or trusted    |
+| `restricted`       | `local-only`              | local or trusted    |
+
+Explicit policies:
+
+| Policy             | Root / API / session projection | Local TUI sub-agent view |
+| ------------------ | ------------------------------- | ------------------------ |
+| `unrestricted`     | Full text                       | Full text                |
+| `redact-on-return` | Header + deterministically redacted text (secrets/PII/paths) | Full raw text + banner |
+| `local-only`       | Receipt header only (`withheld=true`) | Full raw text + banner |
+
+Notes:
+
+- An explicit `egress` weaker than the minimum implied by `data_sensitivity`
+  (e.g. `restricted` + `redact-on-return`) is rejected and the agent is
+  skipped with a logged error.
+- Invalid policy/sensitivity/redactor values fail closed rather than silently
+  becoming `unrestricted`.
+- Sensitive/local-only sub-agents also get an **ingress filter**: network
+  built-ins (`websearch`, `fetch`, search tools, `arxiv`, `extract_article`,
+  download/upload, …) and MCP tools from remote (`http`/`streamable-http`)
+  servers are removed from the tool definitions passed to that agent. MCP
+  tools from local `stdio` servers are retained. The shared `MCPClientManager`
+  offline flag is not mutated, so concurrent sub-agents stay isolated.
+- Tools and metadata are sanitized for non-unrestricted runs: sub-agent
+  todos, progress activity, error messages, `tool_call` parameters/results,
+  streaming partial text, API/WebSocket frames, activity records, and
+  persisted session JSON all carry only the safe projection. Raw text stays
+  local to `SubAgentRun` / the TUI viewer.
+- `dispatch` accepts an optional per-task `sensitivity`. A task whose declared
+  sensitivity exceeds the target agent's `data_sensitivity` is rejected
+  before execution and gets a normal safe lifecycle (started/progress/
+  completed error) in the TUI, activity record, and WebSocket.
+- **Known limitation:** `run_command` and allowlisted interpreters remain an
+  exfiltration path by design. Profiles for high-sensitivity agents should
+  deny shell access; the ingress filter only removes *declared* network tools.
+
+Example:
+
+```yaml
+agents:
+  - name: public-researcher
+    model: gpt-4o
+    backend:
+      type: openai
+      base_url: ${OPENAI_BASE_URL}
+      api_key: ${OPENAI_API_KEY}
+
+  - name: confidential-analyst
+    model: qwen2.5:14b
+    data_sensitivity: confidential      # implies redact-on-return
+    profile: analyst
+    backend:
+      type: ollama
+      base_url: http://localhost:11434
+
+  - name: vault
+    model: qwen2.5:14b
+    data_sensitivity: restricted
+    egress: local-only
+    profile: analyst
+    backend:
+      type: ollama
+      base_url: http://localhost:11434
+      trust_zone: local
+```
+
 ## The dispatch tool
 
 When pooling is enabled and at least one delegate-able agent exists across all
@@ -135,7 +220,7 @@ configured pools, a `dispatch` built-in tool is registered.
 {
   "tasks": [
     { "agent": "researcher", "task": "Find recent news about X" },
-    { "agent": "analyst-agent", "task": "Summarize findings" }
+    { "agent": "analyst-agent", "task": "Summarize findings", "sensitivity": "confidential" }
   ]
 }
 ```
@@ -167,11 +252,16 @@ are configured, defaulting to `"default"` when omitted):
 
 - Tasks run concurrently and never sequentially.
 - Results are returned as one string, each agent's output under a `## <agent>`
-  heading, in the order the batch was submitted.
+  heading, in the order the batch was submitted. For non-unrestricted agents
+  the text under the heading is already redacted or receipt-only.
+- An optional `sensitivity` on a task declares the data it carries; if it is
+  higher than the target agent's `data_sensitivity`, the task is rejected
+  before execution and its section contains a safe error.
 - `dispatch` is removed from the tool set passed to sub-agents to prevent
   recursion, so sub-agents cannot re-dispatch.
 - Per-agent errors are caught and reported as `Error: <message>` in that
-  agent's section rather than failing the whole batch.
+  agent's section rather than failing the whole batch; error text is sanitized
+  by the sub-agent's egress policy.
 - The `agent` field is an enum of **all agents across all pools** so the model
   always has a complete, validated list. The `pool` field (when present) is an
   enum of pool names; mismatched `pool`/`agent` combinations are caught at
@@ -188,7 +278,10 @@ and current activity. Clicking a node opens a full-screen `SubAgentViewScreen`
 modal that replays that agent's streaming text, thinking, and tool calls in real
 time via `agent.stream_sub_agent_run()` into a `SubAgentRun`; `Esc` or the
 "Back to root" button returns to the main chat. Runs are kept in the tree for
-review until the next `dispatch` call replaces them.
+review until the next `dispatch` call replaces them. For `redact-on-return`
+and `local-only` agents the modal shows a **raw local view** banner: the TUI
+sees the agent's raw output, but the root result, API/WebSocket frames,
+activity record, and persisted session only receive the safe projection.
 
 ## Configuring multiple pools
 
