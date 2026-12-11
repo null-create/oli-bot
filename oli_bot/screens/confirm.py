@@ -12,7 +12,7 @@ class ConfirmScreen(ModalScreen[str]):
     CSS = """
     #confirm-container {
         align: center middle;
-        width: 50;
+        width: 70;
         height: auto;
         border: round $primary;
         background: $surface;

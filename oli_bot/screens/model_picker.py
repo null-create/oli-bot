@@ -10,7 +10,7 @@ class ModelPicker(ModalScreen[str | None]):
     CSS = """
     #model-picker-container {
         align: center middle;
-        width: 50;
+        width: 60;
         height: auto;
         max-height: 80%;
         border: round $primary;
