@@ -37,13 +37,18 @@ A lightweight, terminal-based AI agent harness for local-first, vendor-agnostic 
 - **Multi-backend support** — Ollama, OpenAI, HuggingFace (remote or local), and Transformers (local GPU/CPU). Switch at runtime. Backend retries/timeout settings are honored uniformly, and empty model responses are retried once before producing an actionable error instead of a misleading "backend unavailable" message.
 - **MCP integration** — add stdio or HTTP MCP servers at runtime for custom tools. HTTP servers can authenticate with a static API token or OAuth 2.1 (set `OLI_USE_OAUTH=true`, or toggle it under `/config`).
 
-## Roadmap / areas of active exploration
+## Documentation
 
-These aren't shipped yet, but they're the directions we think are the most genuinely differentiated, and where we're focusing next:
-
-- **Pool-scoped permissions.** Extend the permission manifest so dispatch itself is a permissioned action — a profile could require approval before it's allowed to hand work to a given pool entry, and manifests could declare which other profiles they're allowed to dispatch to at all.
-- **Egress follow-ups.** Sensitivity-aware routing now enforces per-agent ingress tool filtering and return redaction/withholding. Open follow-ups: destination-aware (rather than absolute) return semantics, withheld-output artifacts, per-pool defaults, root-level egress config, and opt-in raw digests in the audit trail.
-- **Per-dispatch cost/latency telemetry.** A `/pool stats` command surfacing spend and time by agent over a session, useful specifically because oli's pools are expected to mix free local models with paid remote ones.
+| Document                                       | Contents                                                                                  |
+| ---------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)   | Architectural overview of the application, permission, configurations, and more           |
+| [docs/API_SERVER.md](docs/API_SERVER.md)       | Running the `oli-server` REST/WebSocket API, endpoints, config, and examples              |
+| [docs/CONFIGURE.md](docs/CONFIGURE.md)         | Full configuration reference, settings precedence, sessions, workspace                    |
+| [docs/TOOLS.md](docs/TOOLS.md)                 | Built-in tools, permission system, security, dry-run/offline modes, truncation, write cap |
+| [docs/BACKENDS.md](docs/BACKENDS.md)           | Backend setup (Ollama, OpenAI, HuggingFace, Transformers), model tier switching           |
+| [docs/PROFILES.md](docs/PROFILES.md)           | Profile structure, manifests, built-in profiles, creating and loading profiles            |
+| [docs/AGENT_POOLING.md](docs/AGENT_POOLING.md) | Agent pooling configuration, parsing, and usage                                           |
+| [docs/SECURITY.md](docs/SECURITY.md)           | Security precedence and settings                                                          |
 
 ## Installation
 
@@ -96,7 +101,6 @@ See [docs/PROFILES.md](docs/PROFILES.md) for the full manifest schema, permissio
 | `--dry-run`            | Start in dry-run mode                                                                                                                              |
 | `--offline`            | Force offline mode ON (already the default)                                                                                                        |
 | `--no-offline`         | Start with offline mode OFF                                                                                                                        |
-| `--verify-offline`     | Startup diagnostic -- warn if outbound calls are configured                                                                                        |
 | `--use-pool`           | Enable agent pooling (root agent can dispatch tasks to sub-agents in [agents.yaml](agents.yaml))                                                   |
 
 Running with no session flags always starts a new session. On exit, the app
@@ -161,19 +165,6 @@ export OLI_VOICE_PIPER_MODEL=/path/to/en_US-lessac-medium.onnx
 
 Type `/voice` again (or `Ctrl+Q` to quit the app) to exit voice mode — the mic loop is interrupted immediately rather than waiting for the current recording to time out. All voice settings are configurable via env vars, `.env`, or the `/config` screen. See [docs/CONFIGURE.md](docs/CONFIGURE.md) for the full table.
 
-## Documentation
-
-| Document                                       | Contents                                                                                  |
-| ---------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)   | Architectural overview of the application, permission, configurations, and more           |
-| [docs/API_SERVER.md](docs/API_SERVER.md)       | Running the `oli-server` REST/WebSocket API, endpoints, config, and examples              |
-| [docs/CONFIGURE.md](docs/CONFIGURE.md)         | Full configuration reference, settings precedence, sessions, workspace                    |
-| [docs/TOOLS.md](docs/TOOLS.md)                 | Built-in tools, permission system, security, dry-run/offline modes, truncation, write cap |
-| [docs/BACKENDS.md](docs/BACKENDS.md)           | Backend setup (Ollama, OpenAI, HuggingFace, Transformers), model tier switching           |
-| [docs/PROFILES.md](docs/PROFILES.md)           | Profile structure, manifests, built-in profiles, creating and loading profiles            |
-| [docs/AGENT_POOLING.md](docs/AGENT_POOLING.md) | Agent pooling configuration, parsing, and usage                                           |
-| [docs/SECURITY.md](docs/SECURITY.md)           | Security precedence and settings                                                          |
-
 ## Docker
 
 The Compose file runs the OpenAI-compatible API server in a container. The API server runs its own independent agent instance and does not connect to any separate TUI agent.
@@ -186,87 +177,13 @@ docker-compose up --build
 
 The API server listens on `localhost:9734` (the compose file sets it via the repo's `.env`), mounts `./oli_bot/profiles` and `~/.config/oli` to persist state across restarts, and is ready to accept OpenAI-compatible chat completions requests.
 
-## API server
+## Roadmap / areas of active exploration
 
-The agent harness can be exposed over an OpenAI-compatible REST API, so existing Python SDKs and HTTP callers can drive it without the TUI:
+These aren't shipped yet, but they're the directions we think are the most genuinely differentiated, and where we're focusing next:
 
-```bash
-# From source (editable install)
-oli-server
-
-# Or configure endpoint via env
-OLI_API_HOST=0.0.0.0 OLI_API_PORT=9734 oli-server
-```
-
-It listens on `0.0.0.0:9734` by default (override with `OLI_API_HOST`/`OLI_API_PORT`) and serves:
-
-| Endpoint                                          | Description                                                                                 |
-| ------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| `GET /v1/models`                                  | List the active model                                                                       |
-| `POST /v1/chat/completions`                       | Non-streaming chat completion                                                               |
-| `POST /v1/chat/completions` with `"stream": true` | Server-sent-event (SSE) streaming completion                                                |
-| `WS /v1/chat`                                     | Stateful WebSocket — per-connection history, relays every agent event as a typed JSON frame |
-| `GET /health`                                     | Liveness probe                                                                              |
-
-REST conversations are **stateless** (like real OpenAI): each `/v1/chat/completions` request carries its full message history. The server holds a single process-private `Agent` instance (backend, tool registrations, MCP wiring) shared across requests, and serializes concurrent in-flight requests in-process. Because a stateless REST request has no interactive channel to prompt at permission time, REST auto-allows permission scopes for the current request; offline and dry-run gating from `AppConfig` still apply.
-
-The `WS /v1/chat` WebSocket is the stateful counterpart for real-time browser UIs: the server keeps a per-connection `messages` history, so a client sends each next turn as `{"content": "..."}` and receives every `AgentEvent` back as a typed JSON frame (`text_chunk`/`thinking`/`tool_call_executing`/`tool_call_result`/`assistant_response`/`usage`/`error`/`done`), plus `sub_agent_started`/`sub_agent_progress`/`sub_agent_completed` and `todo` frames for delegated runs and live task lists. Unlike REST, the WebSocket **prompts for permission** by default: the server sends a `permission_request` frame and waits for `{"action": "permission_response", "id": ..., "decision": "once"|"session"|"deny"}` (120 s timeout → deny). Set `OLI_API_PERMISSION_MODE=auto` to restore the legacy auto-approve behaviour. `{"action": "clear"}` resets the history; `{"action": "interrupt"}` cancels the in-flight turn (the server emits `interrupted` then `done`, and rolls the partial user turn back out of history). See [docs/API_SERVER.md](docs/API_SERVER.md) for the full frame reference.
-
-### curl
-
-```bash
-# List models
-curl http://localhost:9734/v1/models
-
-# Non-streaming completion
-curl -X POST http://localhost:9734/v1/chat/completions \
-  -H "Content-Type: application/json" \
-  -d '{"model": "minimax-m3:cloud", "messages": [{"role": "user", "content": "Hello"}]}'
-
-# Streaming completion
-curl -N -X POST http://localhost:9734/v1/chat/completions \
-  -H "Content-Type: application/json" \
-  -d '{"model": "minimax-m3:cloud", "stream": true, "messages": [{"role": "user", "content": "Count to three"}]}'
-```
-
-### Python (`openai` SDK)
-
-```python
-from openai import OpenAI
-
-client = OpenAI(base_url="http://localhost:9734/v1", api_key="not-needed")
-
-resp = client.chat.completions.create(
-    model="minimax-m3:cloud",
-    messages=[{"role": "user", "content": "What can you do?"}],
-)
-print(resp.choices[0].message.content)
-
-# Streaming
-stream = client.chat.completions.create(
-    model="minimax-m3:cloud",
-    messages=[{"role": "user", "content": "Write a short poem"}],
-    stream=True,
-)
-for chunk in stream:
-    if chunk.choices[0].delta.content:
-        print(chunk.choices[0].delta.content, end="")
-```
-
-The `openai` SDK needs an `api_key`; pass a placeholder — the server does not require one.
-
-### API configuration
-
-| Env var                      | Default   | Description                                                      |
-| ---------------------------- | --------- | ---------------------------------------------------------------- |
-| `OLI_API_HOST`               | `0.0.0.0` | Bind address                                                     |
-| `OLI_API_PORT`               | `9734`    | Listen port                                                      |
-| `OLI_API_PROFILE`            | `default` | Agent profile to load                                            |
-| `OLI_API_MODE`               | `agent`   | Agent mode (`agent`, `ask`, `plan`, `chat`)                      |
-| `OLI_API_PERMISSION_MODE`    | `prompt`  | WebSocket permission policy: `prompt` (ask the client) or `auto` |
-| `OLI_API_PERMISSION_TIMEOUT` | `120`     | Seconds to wait for a WebSocket permission reply before denying  |
-
-`max_tokens` / `temperature` request fields are accepted but best-effort: the agent tool loop reads them from `AppConfig` (configured via `OLI_*` env or `settings.json`).
+- **Pool-scoped permissions.** Extend the permission manifest so dispatch itself is a permissioned action — a profile could require approval before it's allowed to hand work to a given pool entry, and manifests could declare which other profiles they're allowed to dispatch to at all.
+- **Egress follow-ups.** Sensitivity-aware routing now enforces per-agent ingress tool filtering and return redaction/withholding. Open follow-ups: destination-aware (rather than absolute) return semantics, withheld-output artifacts, per-pool defaults, root-level egress config, and opt-in raw digests in the audit trail.
+- **Per-dispatch cost/latency telemetry.** A `/pool stats` command surfacing spend and time by agent over a session, useful specifically because oli's pools are expected to mix free local models with paid remote ones.
 
 ## Development
 
