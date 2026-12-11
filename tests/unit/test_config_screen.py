@@ -259,3 +259,36 @@ async def test_config_screen_preserves_unknown_settings():
         result = app.result
         assert result["future_section"] == {"enabled": True}
         assert result["model_params"]["future_param"] == 42
+
+
+async def test_config_screen_egress_section_round_trip_and_preserves_unknown():
+    settings = _settings()
+    settings["egress"] = {
+        "trusted_hosts": "gpu-box,http://10.0.0.5:11434",
+        "redactors": "secrets,pii,entropy",
+        "max_chars": 1234,
+        "scan_max_chars": 5678,
+        "audit_enabled": False,
+        "future_key": "keep-me",
+    }
+    app = _HostApp(settings)
+    async with app.run_test() as pilot:
+        screen = app.screen
+        await pilot.pause()
+        assert (
+            screen.query_one("#cfg-egress-trusted-hosts").value
+            == "gpu-box,http://10.0.0.5:11434"
+        )
+        assert screen.query_one("#cfg-egress-redactors").value == "secrets,pii,entropy"
+        assert screen.query_one("#cfg-egress-max-chars").value == "1234"
+        assert screen.query_one("#cfg-egress-scan-max-chars").value == "5678"
+        assert screen.query_one("#cfg-egress-audit-enabled").value is False
+        screen._save()
+        await pilot.pause()
+        egress = app.result["egress"]
+        assert egress["trusted_hosts"] == "gpu-box,http://10.0.0.5:11434"
+        assert egress["redactors"] == "secrets,pii,entropy"
+        assert egress["max_chars"] == 1234
+        assert egress["scan_max_chars"] == 5678
+        assert egress["audit_enabled"] is False
+        assert egress["future_key"] == "keep-me"

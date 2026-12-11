@@ -41,6 +41,11 @@ If `~/.config/oli/settings.json` does not exist, it is auto-created on first loa
 | `use_agent_pool`             | `false`                                | `OLI_USE_AGENT_POOL`           | Enable agent pooling (`--use-pool`); root agent can dispatch tasks to agents.yaml sub-agents                                                      |
 | `agent_pool_size`            | `5`                                    | `OLI_AGENT_POOL_SIZE`          | Max agents allowed per pool in agents.yaml                                                                                                        |
 | `agents_yaml`                | `""`                                   | `OLI_AGENTS_YAML`              | Explicit path to agents.yaml for pooling (empty = auto-locate: package dir, repo root, `~/.config/oli`)                                          |
+| `egress_trusted_hosts`       | `""`                                   | `OLI_EGRESS_TRUSTED_HOSTS`     | Comma-separated hosts/URLs treated as trusted (not remote) for sub-agent egress. RFC1918 IPs are not trusted automatically                      |
+| `egress_redactors`           | `secrets,pii,paths`                    | `OLI_EGRESS_REDACTORS`         | Comma-separated redactor set: `secrets`, `pii`, `paths`, optional `entropy`                                                                       |
+| `egress_max_chars`           | `4000`                                 | `OLI_EGRESS_MAX_CHARS`         | Max chars in the returned payload for `redact-on-return` agents                                                                                   |
+| `egress_scan_max_chars`      | `2000000`                              | `OLI_EGRESS_SCAN_MAX_CHARS`    | Max chars scanned for redaction; larger payloads fail closed to a receipt                                                                         |
+| `egress_audit_enabled`       | `true`                                 | `OLI_EGRESS_AUDIT_ENABLED`     | Write metadata-only NDJSON audit records for sub-agent egress decisions                                                                           |
 | `max_tokens`                 | `2048`                                 | `OLI_MAX_TOKENS`               | Max tokens per generation, applied to streaming and non-streaming calls alike                                                                     |
 | `temperature`                | `0.7`                                  | `OLI_TEMPERATURE`              | Model temperature                                                                                                                                 |
 | `max_retries`                | `3`                                    | `OLI_MAX_RETRIES`              | Retries after the initial request on transient API failures (429/5xx, timeouts, connection errors); shared by OpenAI/HuggingFace/Ollama           |
@@ -97,7 +102,33 @@ python chat.py
 > or the `/config` screen. When it is empty, the pool config is auto-located
 > (in order) beside the oli package, at the repo root, in the current working
 > directory, or at `~/.config/oli/agents.yaml` — see
-> [AGENT-POOLING.md](AGENT-POOLING.md).
+> [AGENT_POOLING.md](AGENT_POOLING.md).
+
+## Egress / sub-agent routing
+
+These settings control the return boundary for sub-agents that declare a
+`data_sensitivity` / `egress` policy in `agents.yaml` (see
+[AGENT_POOLING.md](AGENT_POOLING.md)):
+
+- `egress_trusted_hosts` accepts a CSV of hostnames (`gpu-box`) or URLs
+  (`http://10.0.0.5:11434`). A backend matching this list is classified as
+  trusted rather than remote; loopback is always local. RFC1918 addresses are
+  not trusted implicitly.
+- `egress_redactors` selects deterministic scanners used by
+  `redact-on-return`: `secrets`, `pii`, `paths`, and optionally `entropy`.
+  Unknown redactor names are rejected.
+- `egress_max_chars` caps the returned payload after redaction;
+  `egress_scan_max_chars` caps the input scan and fails closed (receipt-only)
+  when exceeded.
+- `egress_audit_enabled` writes metadata-only NDJSON audit records
+  (session/task/agent/policy/backend zone/decision/character and redaction
+  counts) — never raw payloads.
+
+```bash
+OLI_EGRESS_TRUSTED_HOSTS="gpu-box,http://10.0.0.5:11434" \
+OLI_EGRESS_REDACTORS="secrets,pii,paths" \
+oli --use-pool
+```
 
 ## Sessions
 

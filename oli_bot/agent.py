@@ -7,7 +7,7 @@ import json
 import yaml
 import logging
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Dict, List, Optional
 
@@ -26,10 +26,14 @@ from .profiles.permissions import ProfilePermissionEnforcer
 from .egress import (
     EgressConfig,
     EgressPolicy,
+    EgressPolicyError,
     TrustZone,
     apply_egress,
     audit_egress,
     classify_backend,
+    filter_tool_definitions_for_egress,
+    parse_data_sensitivity,
+    parse_egress_policy,
     redact_text,
     requires_local_backend,
     resolve_egress,
@@ -948,6 +952,7 @@ async def stream_sub_agent_run(
     egress = egress or EgressConfig()
     run.data_sensitivity = egress.data_sensitivity.value
     run.egress = egress.policy.value
+    run.egress_config = egress
 
     async def emit(event: AgentEvent) -> None:
         if event_sink is not None:
@@ -955,7 +960,7 @@ async def stream_sub_agent_run(
 
     started_task = run.task
     if egress.policy != EgressPolicy.UNRESTRICTED:
-        started_task = apply_egress(run.task, egress, agent_name=run.agent_name).text
+        started_task = _sanitize_label(run.task, egress, run.agent_name)
     await emit(
         SubAgentStarted(
             task_id=run.task_id,
@@ -1004,9 +1009,7 @@ async def stream_sub_agent_run(
                 )
         else:
             safe_inner = _redact_event_for_sink(event, egress, run.agent_name)
-            if safe_inner is not None and not (
-                egress.policy == EgressPolicy.REDACT_ON_RETURN and isinstance(event, Done)
-            ):
+            if safe_inner is not None and not isinstance(event, Done):
                 if event_sink is not None:
                     await emit(
                         SubAgentEvent(
@@ -1062,12 +1065,183 @@ async def stream_sub_agent_run(
     return decision.text
 
 
+def _egress_for_run(run: SubAgentRun) -> EgressConfig:
+    """Return the resolved egress config carried by a run, failing closed."""
+    cfg = getattr(run, "egress_config", None)
+    if isinstance(cfg, EgressConfig):
+        return cfg
+    try:
+        return EgressConfig(
+            data_sensitivity=parse_data_sensitivity(
+                getattr(run, "data_sensitivity", "public") or "public"
+            ),
+            policy=parse_egress_policy(
+                getattr(run, "egress", "unrestricted") or "unrestricted"
+            ),
+        )
+    except Exception:
+        logger.warning(
+            "Invalid egress metadata on run %s; failing closed to local-only",
+            getattr(run, "task_id", ""),
+        )
+        return EgressConfig(policy=EgressPolicy.LOCAL_ONLY)
+
+
+async def emit_rejected_run_events(
+    event_sink: Optional["asyncio.Queue"],
+    run: SubAgentRun,
+    egress: Optional[EgressConfig] = None,
+) -> None:
+    """Emit a safe lifecycle for a task rejected before dispatch.
+
+    Rejected tasks never reach ``stream_sub_agent_run``, but UI, activity and
+    WebSocket consumers still need to observe a started/progress/completed
+    sequence. Every payload is routed through the same egress policy as a
+    normal run so a rejected task's text can never leak raw.
+    """
+    if event_sink is None:
+        return
+    egress = egress or _egress_for_run(run)
+    run.egress_config = egress
+    run.data_sensitivity = egress.data_sensitivity.value
+    run.egress = egress.policy.value
+
+    started_task = _sanitize_label(run.task, egress, run.agent_name)
+    await event_sink.put(
+        SubAgentStarted(
+            task_id=run.task_id,
+            agent_name=run.agent_name,
+            pool_name=run.pool_name,
+            task=started_task,
+            data_sensitivity=egress.data_sensitivity.value,
+            egress=egress.policy.value,
+        )
+    )
+    await event_sink.put(
+        SubAgentProgress(
+            task_id=run.task_id,
+            agent_name=run.agent_name,
+            activity="rejected: task sensitivity exceeds agent policy",
+            status="error",
+        )
+    )
+    decision = apply_egress(
+        run.egress_text or "task rejected before dispatch",
+        egress,
+        agent_name=run.agent_name,
+        error=True,
+        status="error",
+    )
+    run.egress_text = decision.text
+    run.full_text = decision.text
+    run.egress_withheld = decision.withheld
+    run.redactions = dict(decision.redactions)
+    await event_sink.put(
+        SubAgentCompleted(
+            task_id=run.task_id,
+            agent_name=run.agent_name,
+            status="error",
+            full_text=decision.text,
+            todos=_sanitize_todos_for_egress(
+                list(run.todos), egress, run.agent_name
+            ),
+            data_sensitivity=egress.data_sensitivity.value,
+            egress=egress.policy.value,
+            egress_withheld=decision.withheld,
+            redactions=dict(decision.redactions),
+        )
+    )
+
+
+_SENSITIVITY_RANK = {
+    "public": 0,
+    "internal": 1,
+    "confidential": 2,
+    "restricted": 3,
+}
+
+
+async def prepare_dispatch_runs(
+    tasks: List[dict],
+    pool: "AgentPool",
+    *,
+    event_sink: Optional["asyncio.Queue"] = None,
+) -> tuple[List[SubAgentRun], List[SubAgentRun]]:
+    """Build ``SubAgentRun`` records and pre-validate task sensitivity.
+
+    Returns ``(all_runs, runnable_runs)`` preserving task order. Rejected
+    runs are marked ``status="error"`` with a safe ``egress_text`` and emit
+    their own safe lifecycle events; callers still merge their text into the
+    aggregated dispatch result. Selection errors for unknown agents/pools are
+    left to ``run_agent_dispatch`` so the error format stays consistent.
+    """
+    now = datetime.now(timezone.utc).isoformat()
+    runs: List[SubAgentRun] = []
+    runnable: List[SubAgentRun] = []
+
+    for i, spec in enumerate(tasks):
+        agent_name = str(spec.get("agent", ""))
+        pool_name = str(spec.get("pool", "default"))
+        task_text = str(spec.get("task", ""))
+        task_sensitivity = str(spec.get("sensitivity", "") or "")
+        run = SubAgentRun(
+            task_id=f"run-{i + 1}",
+            agent_name=agent_name,
+            pool_name=pool_name,
+            task=task_text,
+            started_at=now,
+            task_sensitivity=task_sensitivity,
+        )
+
+        egress = EgressConfig()
+        try:
+            sub_agent = pool.select_agent(pool_name, agent_name)
+            egress = getattr(sub_agent, "egress", None) or EgressConfig()
+        except Exception:
+            # Unknown agent/pool: let run_agent_dispatch surface it.
+            pass
+
+        run.egress_config = egress
+        run.data_sensitivity = egress.data_sensitivity.value
+        run.egress = egress.policy.value
+
+        rejection: Optional[str] = None
+        if task_sensitivity:
+            try:
+                requested = parse_data_sensitivity(task_sensitivity)
+            except Exception:
+                rejection = (
+                    f"Error: invalid task sensitivity '{task_sensitivity}' for "
+                    f"agent '{agent_name}'"
+                )
+            else:
+                agent_sens = egress.data_sensitivity
+                if _SENSITIVITY_RANK[requested.value] > _SENSITIVITY_RANK[agent_sens.value]:
+                    rejection = (
+                        f"Error: task sensitivity '{requested.value}' exceeds agent "
+                        f"'{agent_name}' data_sensitivity '{agent_sens.value}'"
+                    )
+
+        if rejection is not None:
+            run.status = "error"
+            run.activity = "rejected: task sensitivity exceeds agent policy"
+            run.egress_text = rejection
+            run.full_text = rejection
+            await emit_rejected_run_events(event_sink, run, egress)
+        else:
+            runnable.append(run)
+        runs.append(run)
+
+    return runs, runnable
+
+
 async def run_agent_dispatch(
     pool: "AgentPool",
     runs: List[SubAgentRun],
     tools: Optional[List[Dict[str, Any]]],
     confirm_callback: Callable[[str], Any],
     event_sink: Optional["asyncio.Queue"] = None,
+    session_id: str = "",
 ) -> str:
     """Fan a batch of sub-agent runs out concurrently, aggregating results.
 
@@ -1078,6 +1252,10 @@ async def run_agent_dispatch(
     Returns the aggregated ``## <agent>\n<result>`` block used as the
     ``dispatch`` tool result.
     """
+    server_transports = {
+        name: getattr(cfg, "transport", "")
+        for name, cfg in (getattr(pool.mcp_manager, "servers", {}) or {}).items()
+    }
 
     async def run_task(idx: int) -> tuple[str, str]:
         run = runs[idx]
@@ -1086,12 +1264,20 @@ async def run_agent_dispatch(
         try:
             sub_agent = pool.select_agent(run.pool_name, run.agent_name)
             egress = getattr(sub_agent, "egress", EgressConfig()) or EgressConfig()
+            run.egress_config = egress
+            run.data_sensitivity = egress.data_sensitivity.value
+            run.egress = egress.policy.value
+            agent_tools = filter_tool_definitions_for_egress(
+                tools or [],
+                egress,
+                server_transports=server_transports,
+            )
             sub_messages = [Message(role="user", content=run.task)]
             result = await stream_sub_agent_run(
                 run,
                 sub_agent.process(
                     sub_messages,
-                    tools=tools,
+                    tools=agent_tools,
                     confirm_callback=confirm_callback,
                 ),
                 event_sink=event_sink,
@@ -1099,6 +1285,7 @@ async def run_agent_dispatch(
             )
             if getattr(pool, "_config", None) is not None and getattr(pool._config, "egress_audit_enabled", True):
                 audit_egress(
+                    session_id=session_id,
                     task_id=run.task_id,
                     agent=run.agent_name,
                     pool=run.pool_name,
@@ -1119,6 +1306,7 @@ async def run_agent_dispatch(
                 egress = getattr(sub_agent, "egress", egress) or egress
             except Exception:
                 pass
+            run.egress_config = egress
             decision = apply_egress(str(e), egress, agent_name=run.agent_name, error=True, status="error")
             safe_msg = decision.text
             safe_activity = _safe_progress_activity("error", egress, run.agent_name)
@@ -1150,6 +1338,7 @@ async def run_agent_dispatch(
             if getattr(pool, "_config", None) is not None and getattr(pool._config, "egress_audit_enabled", True):
                 try:
                     audit_egress(
+                        session_id=session_id,
                         task_id=run.task_id,
                         agent=run.agent_name,
                         pool=run.pool_name,
@@ -1480,3 +1669,15 @@ class AgentPool:
                         role,
                     )
                 self.agent_pool[pool_name][role] = agent
+
+        active_egress = [
+            f"{name}({ag.egress.data_sensitivity.value},{ag.egress.policy.value})"
+            for names in self.agent_pool.values()
+            for name, ag in names.items()
+            if ag.egress is not None and not ag.egress.is_unrestricted
+        ]
+        if active_egress:
+            logger.info(
+                "Egress policies active for sub-agents: %s",
+                ", ".join(active_egress),
+            )

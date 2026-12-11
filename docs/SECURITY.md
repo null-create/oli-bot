@@ -109,7 +109,33 @@ Agent pooling introduces a second execution context, and it inherits the permiss
 
 **Per-agent profile enforcement:** each entry in `agents.yaml` can declare a `profile` field, intended to give that specific sub-agent its own persona and, more importantly, its own permission manifest — distinct from whatever profile the root agent is running under. This is the mechanism that makes privacy-tiered pooling (e.g. a locked-down local sub-agent handling sensitive data alongside a permissive remote agent handling everything else) actually enforceable rather than just a naming convention.
 
-**What pooling does _not_ yet enforce:** even with per-agent profiles fully wired, there is currently no mechanism governing what a sub-agent's _output_ is allowed to carry back to whoever dispatched it. A locked-down local sub-agent can still return an unredacted summary of sensitive data directly into a remote root agent's context — profile-level tool restrictions control what a sub-agent can _do_, not what it's allowed to _say back_. A `data_sensitivity` / egress-control field for `agents.yaml` is planned but not yet implemented; until it lands, treat cross-agent output as fully trusted/unfiltered regardless of either agent's profile.
+### Egress / data-sensitivity boundary
+
+Each sub-agent also declares how much of its output may cross back to the root, API, activity record, and session file:
+
+- `data_sensitivity`: `public` (default), `internal`, `confidential`, or `restricted`.
+- `egress`: `unrestricted` (default), `redact-on-return`, or `local-only`.
+- `backend.trust_zone`: optional `local` / `trusted` / `remote` override; otherwise loopback is local, `egress_trusted_hosts` hosts are trusted, and RFC1918/unknown hosts are remote.
+
+Effective policy:
+
+| Sensitivity    | Minimum policy      | Backend must be        |
+| -------------- | ------------------- | ---------------------- |
+| `public`       | `unrestricted`      | any                    |
+| `internal`     | `unrestricted`      | any                    |
+| `confidential` | `redact-on-return`  | local or trusted       |
+| `restricted`   | `local-only`        | local or trusted       |
+
+A policy weaker than the sensitivity minimum (e.g. `restricted` + `redact-on-return`) is rejected, and the agent is skipped with a logged error. Unknown policy/sensitivity/redactor values fail closed.
+
+The boundary has two sides:
+
+- **Ingress:** for `confidential`/`restricted` or `local-only` agents, network-capable built-ins (`websearch`, `fetch`, download/upload, search tools, `arxiv`, `extract_article`, …) and MCP tools from remote (`http`/`streamable-http`) servers are removed from that sub-agent's tool definitions. Tools from local `stdio` MCP servers remain. The shared `MCPClientManager` offline flag is **not** mutated, so one sensitive run cannot alter the tool surface of a concurrent public run.
+- **Return:** `redact-on-return` deterministically redacts secrets/PII/paths and prepends a header; `local-only` returns a receipt with the output withheld. The same safe projection governs sub-agent tokens/thinking/tool results/errors/todos, the aggregated `dispatch` result, TUI activity records, API/WebSocket frames, and persisted session JSON. Raw text stays in the local `SubAgentRun` for the TUI's raw-view modal only.
+
+`dispatch` tasks may carry an optional `sensitivity`; a task declared more sensitive than the target agent's `data_sensitivity` is rejected before execution and still emits a safe started/progress/completed lifecycle so operators see it. Audit metadata (`audit_egress`, enabled by `egress_audit_enabled`) records session/task/agent, policy, backend zone, decision, character counts, and redaction counts — never raw content.
+
+**Remaining limitation:** the ingress filter only removes *declared* network tools. `run_command` and allowlisted interpreters can still exfiltrate data if a sensitive agent's profile grants shell access. Deny `run_command` for high-sensitivity profiles; the shell allowlist is a sandboxing boundary, not a data-loss-prevention boundary.
 
 ## API server trust model
 
@@ -127,9 +153,9 @@ Because the server shares one process-private `Agent`, a pending WebSocket permi
 Stated plainly, so nobody discovers these the hard way:
 
 - **Allowlisted interpreters are not sandboxed internally.** See the shell execution section above — this is a fundamental limitation of allowlisting at the binary level, not an oversight.
-- **No cross-boundary output filtering yet.** Sub-agent results flow back to the dispatching agent's context unfiltered, regardless of either agent's profile permissions.
-- **No egress/data-sensitivity control yet.** `agents.yaml` currently has no field governing what data is allowed to leave a given backend or agent.
-- **No audit log of cross-boundary data flow.** There is currently no way to retroactively answer "what did a remote backend ever see," beyond reading session history manually.
+- **Egress filtering is return-oriented, not full DLP.** Non-unrestricted sub-agents get redacted/receipt-only output on every remote-facing channel, and sensitive agents lose declared network tools — but an agent that can run arbitrary code through `run_command`/interpreters can still exfiltrate data. Deny shell tools for high-sensitivity profiles.
+- **Egress redaction is pattern-based.** Deterministic scanners cover common secrets, PII, and paths, not every possible sensitive value. Treat `redact-on-return` as a strong guardrail, and `local-only` as the only policy that withholds output entirely.
+- **Audit is metadata-only.** The NDJSON audit trail records decisions and counts, not payloads, so it cannot reconstruct exactly what a backend saw.
 - **Session permission grants are process-lifetime only.** They are not persisted, but they are also not scoped more narrowly than "the rest of this process" — a session-granted tool stays granted for every subsequent call in that TUI process, not just the current task.
 - **Transformers backend cancellation is not instant.** Ctrl+I / WebSocket interrupt cancels the surrounding task, but the local Transformers backend's synchronous `TextIteratorStreamer` loop only observes cancellation after the current generation finishes. Ollama, OpenAI, and HuggingFace backends cancel promptly; shell subprocesses and dispatch fan-outs are killed/cancelled immediately.
 - **API auto-approval can still be turned back on.** `api_server.permission_mode = "auto"` restores the pre-prompt behaviour for all WebSocket clients. Treat that setting as equivalent to exposing the port with no human gate.
@@ -143,3 +169,5 @@ Because a permission system is only as trustworthy as its weakest untested path,
 3. **SSRF check:** attempt a `fetch` against `http://169.254.169.254` and confirm it's rejected, rather than assuming the guard covers it.
 4. **API server exposure check:** confirm whatever profile `OLI_API_PROFILE` points to has a permission manifest appropriate for "anyone who can reach this port," not the default profile, before exposing the server beyond localhost.
 5. **WebSocket permission check:** connect a client, ask it to write a file, and confirm a `permission_request` arrives and a missing/ignored reply resolves to `deny` after the configured timeout. Repeat with `OLI_API_PERMISSION_MODE=auto` only if you deliberately want auto-approval.
+6. **Egress return check:** dispatch to a `redact-on-return` agent with a fake secret/email/path and confirm the root tool result, WebSocket `sub_agent_*` frames, activity record, and session JSON contain only the redacted projection. Repeat for `local-only` and confirm only the receipt crosses.
+7. **Egress ingress check:** for a `confidential`/`local-only` agent, inspect the request body sent to its model endpoint and confirm network built-ins and remote HTTP MCP tools are absent while local `stdio` MCP tools remain.

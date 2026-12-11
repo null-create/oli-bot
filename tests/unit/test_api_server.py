@@ -1017,6 +1017,8 @@ def test_event_to_frame_sub_agent_lifecycle():
             "agent_name": "analyst",
             "pool_name": "default",
             "task": "analyze x",
+            "data_sensitivity": "public",
+            "egress": "unrestricted",
         },
     }
 
@@ -1047,6 +1049,10 @@ def test_event_to_frame_sub_agent_lifecycle():
             "status": "done",
             "full_text": "result",
             "todos": [],
+            "data_sensitivity": "public",
+            "egress": "unrestricted",
+            "egress_withheld": False,
+            "redactions": {},
         },
     }
 

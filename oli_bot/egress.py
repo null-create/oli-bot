@@ -185,6 +185,75 @@ def requires_local_backend(config: EgressConfig) -> bool:
     )
 
 
+def requires_network_restriction(config: EgressConfig) -> bool:
+    """True when a sub-agent must not receive network-capable tools.
+
+    Confidential/restricted data and local-only policies are both ingress
+    hazards: a network tool in that agent's own execution context could
+    exfiltrate the very data the return boundary is meant to protect.
+    """
+    return (
+        config.policy == EgressPolicy.LOCAL_ONLY
+        or config.data_sensitivity
+        in (DataSensitivity.CONFIDENTIAL, DataSensitivity.RESTRICTED)
+    )
+
+
+_REMOTE_MCP_TRANSPORTS = {
+    "http",
+    "streamable-http",
+    "streamable_http",
+    "sse",
+    "websocket",
+    "ws",
+}
+
+
+def filter_tool_definitions_for_egress(
+    tools: Sequence[Mapping[str, Any]],
+    config: EgressConfig,
+    *,
+    server_transports: Optional[Mapping[str, str]] = None,
+) -> list[dict[str, Any]]:
+    """Return the per-agent tool list allowed by an egress policy.
+
+    When the agent's data sensitivity (or local-only policy) requires ingress
+    restriction, network-capable built-ins and MCP tools backed by a remote
+    transport are removed. MCP tools on local ``stdio`` servers are retained.
+    Unknown/missing transports fail closed (treated as remote).
+
+    This deliberately does not mutate the shared ``MCPClientManager`` offline
+    state: concurrent sub-agent runs must stay isolated from one another.
+    """
+    copies = [dict(t) for t in tools if isinstance(t, Mapping)]
+    if not requires_network_restriction(config):
+        return copies
+
+    # Imported lazily to keep ``egress`` free of a module-level dependency on
+    # the tool registry (and to avoid an import cycle during startup).
+    from .tools.manager import NETWORK_TOOLS
+
+    blocked_builtins = {f"builtin__{name}" for name in NETWORK_TOOLS}
+    transports = {
+        str(name): str(transport or "").strip().lower()
+        for name, transport in (server_transports or {}).items()
+    }
+
+    filtered: list[dict[str, Any]] = []
+    for tool in copies:
+        name = str(tool.get("name", ""))
+        if name in blocked_builtins:
+            continue
+        server = tool.get("server")
+        if server and str(server) != "builtin":
+            transport = transports.get(str(server), "")
+            if transport not in ("stdio",):
+                # Unknown transport also fails closed.
+                continue
+        filtered.append(tool)
+    return filtered
+
+
 def _is_loopback_host(host: str) -> bool:
     h = (host or "").strip().lower().strip("[]")
     if h in {"localhost", "localhost.localdomain"}:

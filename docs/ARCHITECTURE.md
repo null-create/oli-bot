@@ -156,6 +156,59 @@ flowchart TD
     Agg --> RootProc --> Final
 ```
 
+### Egress / sensitivity-aware boundary
+
+Each delegate entry resolves an `EgressConfig` at pool build time from its
+`data_sensitivity`, `egress`, and backend trust zone. The boundary applies on
+both sides of the sub-agent run:
+
+```mermaid
+flowchart LR
+    subgraph Ingress["Ingress (tools handed to sub-agent)"]
+        All["All tool definitions<br/>(built-ins + MCP)"]
+        Filt{"requires network restriction?<br/>(local-only or<br/>confidential/restricted)"}
+        KeepLocal["Keep local stdio MCP<br/>+ non-network built-ins"]
+        KeepAll["Keep full tool set"]
+        All --> Filt
+        Filt -->|yes| KeepLocal
+        Filt -->|no| KeepAll
+    end
+
+    subgraph Run["Sub-agent execution"]
+        Backend["Model backend<br/>(must be local/trusted<br/>for confidential/restricted)"]
+        Raw["Raw event stream<br/>kept in SubAgentRun<br/>for local TUI"]
+    end
+
+    subgraph Return["Return boundary"]
+        Policy{"egress policy"}
+        SafeText["Safe projection<br/>- dispatch result<br/>- API/WS frames<br/>- activity record<br/>- session JSON"]
+        Redact["redact-on-return:<br/>header + redacted text<br/>(secrets/PII/paths)"]
+        Receipt["local-only:<br/>receipt, withheld=true"]
+        Free["unrestricted:<br/>full text"]
+        Policy --> Free
+        Policy --> Redact
+        Policy --> Receipt
+    end
+
+    KeepLocal --> Backend
+    KeepAll --> Backend
+    Backend --> Raw
+    Raw --> Policy
+    Free --> SafeText
+    Redact --> SafeText
+    Receipt --> SafeText
+```
+
+`stream_sub_agent_run()` folds the raw stream into a `SubAgentRun` (local
+display only), emits safe `SubAgentStarted`/`SubAgentProgress`/`SubAgentCompleted`
+events to the API queue, and returns the safe text used by
+`run_agent_dispatch()`. Todos, progress labels, tool parameters/results,
+errors, and partial streamed text all pass through the same policy. Pre-dispatch
+rejections (task `sensitivity` above the agent's level) emit the same safe
+lifecycle instead of disappearing. The shared `MCPClientManager` offline flag
+is never mutated, so concurrent public and sensitive runs keep independent
+tool surfaces.
+
 ---
 
 ## Live Token Accounting

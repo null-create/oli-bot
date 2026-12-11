@@ -86,3 +86,29 @@ def test_luhn_rejects_invalid_card():
     text = "number 1234 5678 9012 3456"
     redacted, counts, _ = redact_text(text, ["pii"])
     assert counts.get("payment-card", 0) == 0
+
+
+def test_redaction_failure_falls_back_to_receipt(monkeypatch):
+    import oli_bot.egress as egress
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("scanner exploded")
+
+    monkeypatch.setattr(egress, "redact_text", _boom)
+    cfg = EgressConfig(policy=EgressPolicy.REDACT_ON_RETURN, redactors=("secrets",))
+    raw = "secret sk-ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    decision = egress.apply_egress(raw, cfg, agent_name="analyst")
+    assert decision.withheld is True
+    assert "sk-" not in decision.text
+    assert "secret " not in decision.text
+    assert "withheld=true" in decision.text
+
+
+def test_unknown_policy_does_not_fall_back_to_unrestricted():
+    import pytest
+
+    from oli_bot.egress import EgressPolicyError, parse_egress_policy
+
+    with pytest.raises(EgressPolicyError):
+        parse_egress_policy("permissive")
+

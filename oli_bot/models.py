@@ -292,6 +292,10 @@ class SubAgentRun:
     egress_text: str = ""
     egress_withheld: bool = False
     redactions: Dict[str, int] = field(default_factory=dict)
+    # Internal, non-serialized handle to the resolved EgressConfig. Used by
+    # local sinks (e.g. the API todo relay) to sanitize metadata consistently
+    # with the agent that produced it.
+    egress_config: Any = field(default=None, repr=False, compare=False)
 
 
 class AgentRole(Enum):

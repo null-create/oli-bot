@@ -27,7 +27,7 @@ A lightweight, terminal-based AI agent harness for local-first, vendor-agnostic 
 
 ## Features
 
-- **Declarative sub-agent pooling (optional)** — with `--use-pool`, the root agent can fan tasks out concurrently to vendor-agnostic sub-agents defined in an optional [agents.yaml](agents.yaml) file via a `dispatch` tool. Each pool entry binds a model _and_ a backend, so dispatch decisions are also compute-location decisions — a frontier model can plan while sensitive work stays on a local model, or a local root can fan out to faster remote SLMs for latency-sensitive tool calls.
+- **Declarative sub-agent pooling (optional)** — with `--use-pool`, the root agent can fan tasks out concurrently to vendor-agnostic sub-agents defined in an optional [agents.yaml](agents.yaml) file via a `dispatch` tool. Each pool entry binds a model _and_ a backend, so dispatch decisions are also compute-location decisions — a frontier model can plan while sensitive work stays on a local model, or a local root can fan out to faster remote SLMs for latency-sensitive tool calls. Per-agent `data_sensitivity` / `egress` policies govern both what tools a sub-agent may use and what may flow back into the root: `redact-on-return` strips secrets/PII/paths, `local-only` returns a receipt, and sensitive agents lose network tools automatically.
 - **Agent profiles** — drop-in system prompts with permission manifests, base-profile inheritance, and auto-generated profiles via `/profile create`. Bundled profiles: `default`, `coder`, `reviewer`, `editor`, `writer`, `planner`, `researcher`, `analyst`.
 - **Rich built-in tool set** — file ops, shell access, web search/fetch, Wikipedia/GitHub search, a unified arXiv tool (search, metadata, full-text parsing, PDF download), task tracking, reasoning scratchpad, notebook, interactive user-question modals, and more. Sandbox-locked with shell allowlists, SSRF protection, and sensitive-file gating.
 - **Permission system** — write operations and sensitive reads require user approval. Session grants, workspace scoping, and profile-level allow/deny lists.
@@ -42,7 +42,7 @@ A lightweight, terminal-based AI agent harness for local-first, vendor-agnostic 
 These aren't shipped yet, but they're the directions we think are the most genuinely differentiated, and where we're focusing next:
 
 - **Pool-scoped permissions.** Extend the permission manifest so dispatch itself is a permissioned action — a profile could require approval before it's allowed to hand work to a given pool entry, and manifests could declare which other profiles they're allowed to dispatch to at all.
-- **Sensitivity-aware routing.** A per-agent `data_sensitivity` / `egress` field in `agents.yaml` (e.g. `local-only`, `redact-on-return`, `unrestricted`) that governs not just where a task runs, but what's allowed to flow back into a remote root's context — the actual enforcement mechanism behind the "frontier root, local subagent" privacy pattern.
+- **Egress follow-ups.** Sensitivity-aware routing now enforces per-agent ingress tool filtering and return redaction/withholding. Open follow-ups: destination-aware (rather than absolute) return semantics, withheld-output artifacts, per-pool defaults, root-level egress config, and opt-in raw digests in the audit trail.
 - **Per-dispatch cost/latency telemetry.** A `/pool stats` command surfacing spend and time by agent over a session, useful specifically because oli's pools are expected to mix free local models with paid remote ones.
 
 ## Installation
