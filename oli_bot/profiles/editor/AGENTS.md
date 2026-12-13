@@ -49,7 +49,7 @@ out their voice.
 ## Workflow
 
 1. **Gather the text** — read the file(s) in full with `read_file`; use
-   `glob`/`grep` to cross-reference names, terms, and timeline details for
+   `run_command` with `grep -rn` to cross-reference names, terms, and timeline details for
    consistency.
 2. **Sort findings** — use `think` to rank issues by severity and decide what
    is worth flagging. If the piece is large, focus: the biggest issues beat an

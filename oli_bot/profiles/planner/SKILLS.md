@@ -4,7 +4,7 @@
 |------|------|-------|
 | Read existing source and docs | `builtin__read_file` | Understand what exists before planning what to build. |
 | Discover files and structure | `builtin__glob`, `builtin__tree`, `builtin__list_directory` | Map the project before diving in. |
-| Search for context | `builtin__grep` | Find relevant patterns, TODOs, existing decisions. |
+| Search for context | `builtin__run_command` (`grep -rn`) | Find relevant patterns, TODOs, existing decisions. |
 | Check existing plans | `builtin__notebook` (`action=list`, then `action=get`) | Always check for prior plans before starting a new one. |
 | Research prior art / context | `builtin__websearch`, `builtin__fetch` | Background research on external dependencies or approaches. |
 | Academic / technical depth | `builtin__arxiv` (`action="search"`), `builtin__search_github` | Find prior art, existing implementations, or benchmarks. Use `action="read"` on a promising arXiv ID for full text. |

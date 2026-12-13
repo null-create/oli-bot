@@ -4,7 +4,7 @@
 |------|------|-------|
 | Read existing docs and source | `builtin__read_file` | Always read before writing. Match existing conventions. |
 | Discover files to document | `builtin__glob`, `builtin__tree`, `builtin__list_directory` | Map the codebase structure before writing reference docs. |
-| Search for terminology/patterns | `builtin__grep` | Find how a concept is named and used across the project. |
+| Search for terminology/patterns | `builtin__run_command` (`grep -rn`) | Find how a concept is named and used across the project. |
 | Compare doc versions | `builtin__compare` | Spot what changed between drafts or between a doc and its source. |
 | Write new documents | `builtin__write_file` | For new files. Creates parent directories automatically. |
 | Edit existing documents | `builtin__edit_file` | **Preferred for targeted changes.** Include context for a unique match. |

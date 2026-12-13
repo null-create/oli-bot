@@ -18,7 +18,7 @@
     "builtin__notebook",
     "builtin__read_file",
     "builtin__glob",
-    "builtin__grep",
+    "builtin__run_command",
     "builtin__compare"
   ],
   "base": null,
@@ -37,7 +37,7 @@
       "builtin__notebook",
       "builtin__read_file",
       "builtin__glob",
-      "builtin__grep",
+      "builtin__run_command",
       "builtin__compare",
       "builtin__list_directory",
       "builtin__tree"
@@ -46,8 +46,7 @@
       "builtin__write_file",
       "builtin__edit_file",
       "builtin__download_file",
-      "builtin__upload_file",
-      "builtin__run_command"
+      "builtin__upload_file"
     ]
   }
 }

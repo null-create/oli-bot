@@ -11,7 +11,6 @@
     "builtin__notebook",
     "builtin__read_file",
     "builtin__glob",
-    "builtin__grep",
     "builtin__list_directory",
     "builtin__tree"
   ],
@@ -23,7 +22,6 @@
       "builtin__write_file",
       "builtin__edit_file",
       "builtin__glob",
-      "builtin__grep",
       "builtin__list_directory",
       "builtin__tree",
       "builtin__compare",

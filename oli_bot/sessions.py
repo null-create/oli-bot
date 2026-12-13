@@ -111,7 +111,6 @@ class Session:
             "read_file",
             "view_image",
             "glob",
-            "grep",
             "list_directory",
             "tree",
             "run_command",
@@ -129,10 +128,9 @@ class Session:
                     if tool_name == "read_file" and _is_sensitive_read_path(path):
                         if SCOPE_WORKSPACE_SENSITIVE not in self._session_grants:
                             return SCOPE_WORKSPACE_SENSITIVE
-                    elif tool_name in (
-                        "glob",
-                        "grep",
-                    ) and _looks_like_sensitive_pattern(arguments):
+                    elif tool_name == "glob" and _looks_like_sensitive_pattern(
+                        arguments
+                    ):
                         if SCOPE_WORKSPACE_SENSITIVE not in self._session_grants:
                             return SCOPE_WORKSPACE_SENSITIVE
         elif tool_name == "upload_file":
@@ -174,7 +172,7 @@ class Session:
             "upload_file",
         ):
             path_str = arguments.get("file_path")
-        elif tool_name in ("glob", "grep", "list_directory", "tree"):
+        elif tool_name in ("glob", "list_directory", "tree"):
             path_str = arguments.get("path", ".")
         elif tool_name == "arxiv" and arguments.get("action") in ("read", "download"):
             path_str = arguments.get("out_dir", "arxiv_papers")
@@ -217,9 +215,9 @@ def _is_sensitive_read_path(path: Path) -> bool:
 
 
 def _looks_like_sensitive_pattern(arguments: Dict[str, Any]) -> bool:
-    """Return True if a glob/grep call's ``pattern`` or ``include`` field
-    matches keywords commonly associated with secrets, so the user is asked
-    before a bulk read enumerates them.
+    """Return True if a glob call's ``pattern`` field matches keywords
+    commonly associated with secrets, so the user is asked before a bulk
+    read enumerates them.
     """
     candidates = [
         arguments.get("pattern", ""),

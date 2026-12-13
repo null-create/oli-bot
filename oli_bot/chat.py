@@ -1606,7 +1606,7 @@ class OliBot(App):
             "Create an AGENTS.md file that will serve as the system prompt for an AI agent.\n\n"
             "The agent has access to these tools:\n"
             "- **read_file**, **write_file**, **edit_file** — file operations\n"
-            "- **glob**, **grep**, **list_directory** — file search\n"
+            "- **glob**, **list_directory** — file search\n"
             "- **run_command** — shell commands\n"
             "- **websearch**, **fetch** — web access\n"
             "- **arxiv** — arXiv paper search, metadata, full-text parsing, and PDF download\n"

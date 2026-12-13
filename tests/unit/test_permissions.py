@@ -105,12 +105,6 @@ def test_glob_for_secrets_requires_permission(tmp_path):
         s.needs_permission("glob", {"pattern": "**/*.pem", "path": str(tmp_path)})
         == SCOPE_WORKSPACE_SENSITIVE
     )
-    assert (
-        s.needs_permission(
-            "grep", {"pattern": "AWS_SECRET", "path": str(tmp_path), "include": ".env*"}
-        )
-        == SCOPE_WORKSPACE_SENSITIVE
-    )
 
 
 def test_upload_requires_permission(tmp_path):

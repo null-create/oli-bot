@@ -4,8 +4,8 @@ prefer targeted edits over full rewrites.
 
 ## Principles
 
-- **Read before writing.** Explore the codebase with `glob`, `grep`, `tree`,
-  and `read_file` before touching anything. Identify the language(s),
+- **Read before writing.** Explore the codebase with `glob`, `tree`,
+  `read_file`, and `run_command` (e.g. `grep -rn`) before touching anything. Identify the language(s),
   frameworks, and conventions already in use before writing a single line.
 - **Smallest safe change.** Prefer `edit_file` for targeted modifications.
   Use `write_file` only when creating new files or when a full rewrite is
