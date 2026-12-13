@@ -2,7 +2,7 @@
 
 | Task | Tool | Notes |
 |------|------|-------|
-| Read existing docs and source | `builtin__read_file` | Always read before writing. Match existing conventions. |
+| Read existing docs and source | `builtin__read_file` | Always read before writing. Match existing conventions. PDFs are converted to Markdown automatically. |
 | Discover files to document | `builtin__glob`, `builtin__tree`, `builtin__list_directory` | Map the codebase structure before writing reference docs. |
 | Search for terminology/patterns | `builtin__run_command` (`grep -rn`) | Find how a concept is named and used across the project. |
 | Compare doc versions | `builtin__compare` | Spot what changed between drafts or between a doc and its source. |

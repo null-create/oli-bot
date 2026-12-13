@@ -13,12 +13,16 @@ class TruncationManager:
     def __init__(self, config: TruncationConfig | None = None):
         self.config = config or TruncationConfig()
 
-    def truncate(self, text: str, tier: str = "large") -> str:
-        limit = (
+    def limit(self, tier: str = "large") -> int:
+        """Return the character budget for a model tier."""
+        return (
             self.config.max_chars_small
             if tier == "small"
             else self.config.max_chars_large
         )
+
+    def truncate(self, text: str, tier: str = "large") -> str:
+        limit = self.limit(tier)
         if len(text) <= limit:
             return text
 

@@ -4,7 +4,11 @@ import asyncio
 import io
 import logging
 import random
+import threading
+from collections import OrderedDict
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any, Callable, Optional
 
 
 from .web import _check_ssrf, _FETCH_USER_AGENTS, _ssrf_safe_request
@@ -34,7 +38,8 @@ def register_tools(manager: BuiltinToolManager) -> None:
     manager.register_tool(
         name="read_file",
         description="Read the contents of a file from the local filesystem. "
-        "Use this to examine source code, configuration files, logs, or any other text file.",
+        "Use this to examine source code, configuration files, logs, or any other text file. "
+        "PDF documents are detected automatically and converted to Markdown.",
         parameters={
             "type": "object",
             "properties": {
@@ -55,7 +60,14 @@ def register_tools(manager: BuiltinToolManager) -> None:
             },
             "required": ["file_path"],
         },
-        handler=_read_file_handler,
+        # Pass the live truncation budget so PDF conversion stops early
+        # instead of rendering pages the caller will never see.
+        handler=lambda file_path, offset=None, length=None: _read_file_handler(
+            file_path,
+            offset,
+            length,
+            max_chars=manager._truncation.limit(manager.model_tier),
+        ),
     )
 
     write_limit = manager._config.max_write_chars
@@ -162,7 +174,12 @@ def register_tools(manager: BuiltinToolManager) -> None:
     )
 
 
-def _read_file_handler(file_path: str, offset: int = None, length: int = None) -> str:
+async def _read_file_handler(
+    file_path: str,
+    offset: int = None,
+    length: int = None,
+    max_chars: int = None,
+) -> str:
     path = Path(file_path).expanduser().resolve()
     if not path.exists():
         return f"Error: File not found: {file_path}"
@@ -178,19 +195,278 @@ def _read_file_handler(file_path: str, offset: int = None, length: int = None) -
             return "Error: length must be an integer."
         if length <= 0:
             return "Error: length must be a positive integer."
+    # All file I/O (including PDF parsing) runs off the event loop.
     try:
-        content = path.read_text(encoding="utf-8")
-        if offset is not None or length is not None:
-            start = offset or 0
-            if start >= len(content):
-                return ""
-            end = start + length if length is not None else None
-            return content[start:end]
-        return content
+        return await asyncio.to_thread(_read_file_sync, path, offset, length, max_chars)
     except UnicodeDecodeError:
         return f"Error: File is not valid UTF-8 text: {file_path}"
     except Exception as e:
         return f"Error reading file: {e}"
+
+
+def _read_file_sync(
+    path: Path,
+    offset: int | None,
+    length: int | None,
+    max_chars: int | None,
+) -> str:
+    if looks_like_pdf(path):
+        return read_pdf_slice(path, offset, length, max_chars)
+
+    content = path.read_text(encoding="utf-8")
+    if offset is not None or length is not None:
+        start = offset or 0
+        if start >= len(content):
+            return ""
+        end = start + length if length is not None else None
+        return content[start:end]
+    return content
+
+
+# ---------------------------------------------------------------------------
+# PDF text extraction
+#
+# PDFs are converted to Markdown lazily, page batch by page batch, and sliced
+# by character offset. Two converters are used, best available first:
+#
+# 1. pymupdf4llm's plain text/markdown converter (headings + tables) when the
+#    optional package is installed. Only the non-layout helper is used: the
+#    default to_markdown path runs an ONNX layout model (slow, writes to
+#    stdout, and would corrupt the Textual TUI).
+# 2. PyMuPDF's own text extraction (a hard dependency), with per-page headers.
+#
+# Conversions are cached in-process (a handful of entries) keyed by path,
+# mtime and size so chunked offset/length reads do not re-convert the same
+# pages.
+# ---------------------------------------------------------------------------
+
+PDF_MAGIC = b"%PDF-"
+_PDF_MAGIC_WINDOW = 1024
+_PDF_EXTRACT_BATCH_PAGES = 10
+_PDF_DEFAULT_MAX_CHARS = 5_000_000
+_PDF_MAX_BYTES = 200 * 1024 * 1024
+_PDF_CACHE_ENTRIES = 4
+
+
+def looks_like_pdf(path: Path) -> bool:
+    """Return True when *path* is a PDF by magic bytes or ``.pdf`` suffix.
+
+    The suffix is honoured even for unreadable/renamed files so a corrupt
+    ``.pdf`` gets a PDF-specific error instead of a UTF-8 decode error.
+    """
+    if path.suffix.lower() == ".pdf":
+        return True
+    try:
+        with path.open("rb") as fh:
+            head = fh.read(_PDF_MAGIC_WINDOW)
+    except OSError:
+        return False
+    return PDF_MAGIC in head
+
+
+@dataclass
+class _PdfCacheEntry:
+    text: str
+    pages_done: int
+    page_count: int
+
+
+_pdf_cache: "OrderedDict[tuple[str, int, int], _PdfCacheEntry]" = OrderedDict()
+_pdf_cache_lock = threading.Lock()
+
+
+def _pdf_cache_get(
+    key: tuple[str, int, int], page_count: int
+) -> Optional[_PdfCacheEntry]:
+    with _pdf_cache_lock:
+        entry = _pdf_cache.get(key)
+        if entry is None or entry.page_count != page_count:
+            return None
+        _pdf_cache.move_to_end(key)
+        return _PdfCacheEntry(entry.text, entry.pages_done, entry.page_count)
+
+
+def _pdf_cache_put(key: tuple[str, int, int], entry: _PdfCacheEntry) -> None:
+    with _pdf_cache_lock:
+        _pdf_cache[key] = entry
+        _pdf_cache.move_to_end(key)
+        while len(_pdf_cache) > _PDF_CACHE_ENTRIES:
+            _pdf_cache.popitem(last=False)
+
+
+def read_pdf_slice(
+    path: Path,
+    offset: Optional[int],
+    length: Optional[int],
+    max_chars: Optional[int] = None,
+) -> str:
+    """Return Markdown text from *path*, sliced by character offsets.
+
+    ``offset``/``length`` index the converted Markdown (not raw PDF bytes).
+    When ``length`` is omitted the extraction is capped at ``max_chars`` (the
+    caller's live tool-result truncation budget) and a continuation footer is
+    appended if more pages remain.
+    """
+    try:
+        stat = path.stat()
+    except OSError as e:
+        return f"Error reading PDF: {e}"
+    if stat.st_size > _PDF_MAX_BYTES:
+        return (
+            f"Error: PDF is too large ({stat.st_size:,} bytes); "
+            f"limit is {_PDF_MAX_BYTES:,} bytes."
+        )
+
+    start = offset or 0
+    budget = max(1, max_chars if max_chars is not None else _PDF_DEFAULT_MAX_CHARS)
+    needed = start + (length if length is not None else budget)
+
+    key = (str(path), stat.st_mtime_ns, stat.st_size)
+    doc = None
+    try:
+        doc, error = _open_pdf(path)
+        if error is not None:
+            return error
+        page_count = doc.page_count
+
+        entry = _pdf_cache_get(key, page_count)
+        text = entry.text if entry is not None else ""
+        pages_done = entry.pages_done if entry is not None else 0
+
+        if len(text) < needed and pages_done < page_count:
+            text, pages_done = _extract_pdf_until(doc, text, pages_done, needed)
+
+        _pdf_cache_put(
+            key,
+            _PdfCacheEntry(text=text, pages_done=pages_done, page_count=page_count),
+        )
+
+        if not text.strip():
+            return (
+                "Error: PDF has no extractable text (it may be a scanned "
+                f"image; OCR is not available): {path}"
+            )
+        if start >= len(text):
+            return ""
+
+        if length is not None:
+            return text[start : start + length]
+
+        result = text[start : start + budget]
+        has_more = pages_done < page_count or len(text) - start > len(result)
+        if not has_more:
+            return result
+        return _pdf_with_footer(result, start, pages_done, page_count, budget)
+    except Exception as e:
+        logger.exception("PDF extraction failed for %s", path)
+        return f"Error reading PDF: {e}"
+    finally:
+        if doc is not None:
+            doc.close()
+
+
+def _open_pdf(path: Path) -> tuple[Any, Optional[str]]:
+    import pymupdf
+
+    try:
+        doc = pymupdf.open(path)
+    except pymupdf.FileDataError as e:
+        return None, f"Error: Not a valid PDF ({e}): {path}"
+    except Exception as e:
+        return None, f"Error reading PDF: {e}"
+
+    if doc.needs_pass:
+        doc.close()
+        return None, f"Error: PDF is password-protected: {path}"
+    if doc.page_count == 0:
+        doc.close()
+        return None, f"Error: PDF has no pages: {path}"
+    return doc, None
+
+
+def _get_markdown_converter() -> Optional[Callable[..., str]]:
+    """Return pymupdf4llm's plain (non-layout) markdown converter, if present."""
+    try:
+        from pymupdf4llm.helpers.pymupdf_rag import to_markdown
+    except Exception:
+        logger.debug("pymupdf4llm not available; using PyMuPDF text extraction")
+        return None
+    return to_markdown
+
+
+def _extract_pdf_until(
+    doc: Any,
+    text: str,
+    pages_done: int,
+    needed: int,
+) -> tuple[str, int]:
+    page_count = doc.page_count
+    converter = _get_markdown_converter()
+
+    while len(text) < needed and pages_done < page_count:
+        batch_end = min(pages_done + _PDF_EXTRACT_BATCH_PAGES, page_count)
+        pages = list(range(pages_done, batch_end))
+
+        chunk = ""
+        if converter is not None:
+            try:
+                chunk = converter(doc, pages=pages) or ""
+            except Exception:
+                logger.debug(
+                    "pymupdf4llm conversion failed; falling back to PyMuPDF",
+                    exc_info=True,
+                )
+                converter = None
+        if converter is None:
+            chunk = "\n\n".join(
+                part for part in (_native_pdf_page(doc[i], i) for i in pages) if part
+            )
+
+        chunk = chunk.strip("\n")
+        if chunk:
+            if text and not text.endswith("\n\n"):
+                text += "\n\n"
+            text += chunk
+        pages_done = batch_end
+
+    return text, pages_done
+
+
+def _native_pdf_page(page: Any, index: int) -> str:
+    try:
+        body = page.get_text("markdown")
+    except Exception:
+        body = page.get_text("text", sort=True)
+    body = (body or "").strip()
+    if not body:
+        return ""
+    return f"## Page {index + 1}\n\n{body}"
+
+
+def _pdf_paused_footer(
+    next_offset: int, shown: int, pages_done: int, page_count: int
+) -> str:
+    return (
+        f"\n\n[PDF output paused at {shown:,} chars "
+        f"(pages 1-{pages_done} of {page_count}); "
+        f"call read_file with offset={next_offset} to continue]"
+    )
+
+
+def _pdf_with_footer(
+    result: str, start: int, pages_done: int, page_count: int, budget: int
+) -> str:
+    """Append a continuation footer without exceeding *budget* characters."""
+    text = result
+    while text:
+        footer = _pdf_paused_footer(
+            start + len(text), len(text), pages_done, page_count
+        )
+        if len(text) + len(footer) <= budget:
+            return text + footer
+        text = text[: max(0, budget - len(footer))]
+    footer = _pdf_paused_footer(start, 0, pages_done, page_count)
+    return footer[:budget]
 
 
 def _write_file_handler(file_path: str, content: str, max_chars: int = 100_000) -> str:
