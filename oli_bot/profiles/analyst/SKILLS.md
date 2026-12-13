@@ -2,7 +2,7 @@
 
 | Task | Tool | Notes |
 |------|------|-------|
-| Load provided source files | `builtin__read_file` | Read sources supplied by the orchestrator. Always check for a `sources/` or `data/` directory. |
+| Load provided source files | `builtin__read_file` | Read sources supplied by the orchestrator. Always check for a `sources/` or `data/` directory. PDFs are converted to Markdown automatically. |
 | Discover source files | `builtin__glob`, `builtin__list_directory`, `builtin__tree` | Use to find all available source files in the workspace before starting analysis. |
 | Search across sources | `builtin__run_command` (`grep -rn`) | Quickly locate specific claims, names, dates, or phrases across multiple source files. |
 | Re-fetch a source | `builtin__fetch` | Only if a source URL is provided and the local copy is missing or incomplete. |

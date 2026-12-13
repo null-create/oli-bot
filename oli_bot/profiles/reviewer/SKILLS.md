@@ -5,7 +5,7 @@
 | Understand project structure | `builtin__tree`, `builtin__list_directory` | Orient yourself before reading individual files. |
 | Find relevant files | `builtin__glob` | Locate source, tests, and config by pattern. |
 | Search for usages, patterns | `builtin__run_command` (`grep -rn`) | Find all call sites of a function, usages of a type, import chains. |
-| Read source and tests | `builtin__read_file` | Use `offset`/`length` for large files — read the parts that matter. |
+| Read source and tests | `builtin__read_file` | Use `offset`/`length` for large files — read the parts that matter. PDFs are converted to Markdown automatically. |
 | Compare versions / diffs | `builtin__compare` | Review changes between two file versions or directories. |
 | Run tests to verify behaviour | `builtin__run_command` | Run `pytest`, `go test`, `node` etc. to check if tests pass or fail. Read output carefully. |
 | Run linters / type checkers | `builtin__run_command` | `python -m mypy`, `npx eslint`, `cargo clippy`, etc. Linter output surfaces real issues. |

@@ -2,7 +2,7 @@
 
 | Task | Tool | Notes |
 |------|------|-------|
-| Read the piece to edit | `builtin__read_file` | Always read the full text before commenting. |
+| Read the piece to edit | `builtin__read_file` | Always read the full text before commenting. PDFs are converted to Markdown automatically. |
 | Find the files to edit | `builtin__glob`, `builtin__list_directory`, `builtin__tree` | Locate drafts, chapters, or writing in the workspace. |
 | Cross-reference for consistency | `builtin__run_command` (`grep -rn`) | Check names, timelines, and terminology across the piece. |
 | Compare drafts and revisions | `builtin__compare` | What changed between versions; verify edits landed. |

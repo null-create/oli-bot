@@ -5,7 +5,7 @@
 | Explore project layout | `builtin__tree`, `builtin__list_directory` | Always start here. Get the lay of the land before reading individual files. |
 | Find files by name/pattern | `builtin__glob` | Use before `read_file` — avoid reading files you don't need. |
 | Search for symbols, patterns | `builtin__run_command` (`grep -rn`) | Find function/type definitions, imports, usages, TODOs. |
-| Read source files | `builtin__read_file` | Use `offset`/`length` for large files — don't read more than you need. |
+| Read source files | `builtin__read_file` | Use `offset`/`length` for large files — don't read more than you need. PDFs are converted to Markdown automatically. |
 | Make targeted edits | `builtin__edit_file` | **Preferred for modifications.** Include enough surrounding context for a unique match. |
 | Create new files | `builtin__write_file` | For new files or full rewrites only. |
 | Run tests / linters / formatters | `builtin__run_command` | Use whatever the project defines (test runner, build tool, formatter). Run after every meaningful change. |
