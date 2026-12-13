@@ -4,7 +4,7 @@
 |------|------|-------|
 | Load provided source files | `builtin__read_file` | Read sources supplied by the orchestrator. Always check for a `sources/` or `data/` directory. |
 | Discover source files | `builtin__glob`, `builtin__list_directory`, `builtin__tree` | Use to find all available source files in the workspace before starting analysis. |
-| Search across sources | `builtin__grep` | Quickly locate specific claims, names, dates, or phrases across multiple source files. |
+| Search across sources | `builtin__run_command` (`grep -rn`) | Quickly locate specific claims, names, dates, or phrases across multiple source files. |
 | Re-fetch a source | `builtin__fetch` | Only if a source URL is provided and the local copy is missing or incomplete. |
 | Compare versions | `builtin__compare` | Spot differences between source variants or drafts. |
 | Track analysis progress | `builtin__todowrite` | Plan which sources to process and mark them as you go. |
@@ -68,7 +68,7 @@ Each tension entry should include enough context that a reviewer can understand 
 
 1. **Inventory**: `builtin__tree` or `builtin__glob` to discover all source files.
 2. **First pass**: `builtin__read_file` each source; use `builtin__notebook` to record initial claims per source.
-3. **Cross-reference**: for each claim cluster, re-read relevant sections of each source (`builtin__grep` to find specific passages).
+3. **Cross-reference**: for each claim cluster, re-read relevant sections of each source (`builtin__run_command` with `grep -rn` to find specific passages).
 4. **Assign confidence**: apply the heuristics above to each claim.
 5. **Identify tensions**: scan for mismatches across sources; record in `tensions`.
 6. **Output**: build and return the JSON structure.

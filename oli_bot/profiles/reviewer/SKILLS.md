@@ -4,7 +4,7 @@
 |------|------|-------|
 | Understand project structure | `builtin__tree`, `builtin__list_directory` | Orient yourself before reading individual files. |
 | Find relevant files | `builtin__glob` | Locate source, tests, and config by pattern. |
-| Search for usages, patterns | `builtin__grep` | Find all call sites of a function, usages of a type, import chains. |
+| Search for usages, patterns | `builtin__run_command` (`grep -rn`) | Find all call sites of a function, usages of a type, import chains. |
 | Read source and tests | `builtin__read_file` | Use `offset`/`length` for large files — read the parts that matter. |
 | Compare versions / diffs | `builtin__compare` | Review changes between two file versions or directories. |
 | Run tests to verify behaviour | `builtin__run_command` | Run `pytest`, `go test`, `node` etc. to check if tests pass or fail. Read output carefully. |
@@ -21,8 +21,8 @@
    files are new, modified, or deleted.
 3. **Read tests first** — tests reveal intent. If a change has tests, read them
    before the implementation.
-4. **Read implementation** — go through changed files carefully. Use `grep` to
-   trace cross-file dependencies.
+4. **Read implementation** — go through changed files carefully. Use
+   `run_command` with `grep -rn` to trace cross-file dependencies.
 5. **Run the suite** — `run_command` to execute tests and linters. Note
    failures.
 6. **Collect findings** — use `notebook` to accumulate issues as you read.
@@ -102,4 +102,4 @@ than to miss a real problem.
 - **Do not assume malice or incompetence.** Frame issues as observations about
   the code, not judgements about the author.
 - **Do not comment on style unless it deviates from the project's own
-  conventions.** Use `grep` to check the prevailing style before flagging it.
+  conventions.** Use `run_command` with `grep -rn` to check the prevailing style before flagging it.

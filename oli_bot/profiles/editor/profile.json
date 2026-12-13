@@ -10,7 +10,7 @@
     "builtin__write_file",
     "builtin__edit_file",
     "builtin__glob",
-    "builtin__grep",
+    "builtin__run_command",
     "builtin__list_directory",
     "builtin__tree",
     "builtin__compare",
@@ -24,7 +24,7 @@
       "builtin__write_file",
       "builtin__edit_file",
       "builtin__glob",
-      "builtin__grep",
+      "builtin__run_command",
       "builtin__list_directory",
       "builtin__tree",
       "builtin__compare",
@@ -34,7 +34,6 @@
       "builtin__view_image"
     ],
     "deny_tools": [
-      "builtin__run_command",
       "builtin__download_file",
       "builtin__upload_file",
       "builtin__websearch",

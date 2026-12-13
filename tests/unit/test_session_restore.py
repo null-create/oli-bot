@@ -6,7 +6,7 @@ Two properties are covered:
    sessions, and most assistant turns have empty content (tool-only rounds),
    so restoring only ``user``/``assistant`` text showed nothing but the last
    reply.
-2. Session text is never handed to Rich as markup. ``read_file``/``grep``
+2. Session text is never handed to Rich as markup. ``read_file``/``glob``
    results routinely contain fragments like ``[/{color}]`` which raise
    ``MarkupError`` during layout and blank the TUI on ``--resume-last``.
 """

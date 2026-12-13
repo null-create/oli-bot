@@ -4,7 +4,7 @@
 |------|------|-------|
 | Read the piece to edit | `builtin__read_file` | Always read the full text before commenting. |
 | Find the files to edit | `builtin__glob`, `builtin__list_directory`, `builtin__tree` | Locate drafts, chapters, or writing in the workspace. |
-| Cross-reference for consistency | `builtin__grep` | Check names, timelines, and terminology across the piece. |
+| Cross-reference for consistency | `builtin__run_command` (`grep -rn`) | Check names, timelines, and terminology across the piece. |
 | Compare drafts and revisions | `builtin__compare` | What changed between versions; verify edits landed. |
 | Apply targeted fixes | `builtin__edit_file` | **Preferred for corrections** — quote enough context for a unique match. |
 | Apply wholesale rewrites | `builtin__write_file` | Full new version of a file; creates parent directories automatically. |

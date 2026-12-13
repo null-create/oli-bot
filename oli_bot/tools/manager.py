@@ -43,7 +43,6 @@ READ_ONLY_TOOLS: set[str] = {
     "read_file",
     "view_image",
     "glob",
-    "grep",
     "list_directory",
     "tree",
     "run_command",

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import re
 from datetime import datetime
 from pathlib import Path
 
@@ -32,39 +31,6 @@ def register_tools(manager: BuiltinToolManager) -> None:
             "required": ["pattern"],
         },
         handler=_glob_handler,
-    )
-
-    manager.register_tool(
-        name="grep",
-        description="Search file contents using a regular expression pattern. "
-        "Returns matching lines with file paths and line numbers. "
-        "Use this to find relevant code, references, imports, "
-        "or any text across the project. "
-        "Limit results with max_results to avoid overwhelming output.",
-        parameters={
-            "type": "object",
-            "properties": {
-                "pattern": {
-                    "type": "string",
-                    "description": "The regex pattern to search for.",
-                },
-                "path": {
-                    "type": "string",
-                    "description": "Directory to search in. Defaults to current directory.",
-                },
-                "include": {
-                    "type": "string",
-                    "description": "Optional glob pattern to filter files (e.g., '*.py', '*.{ts,tsx}').",
-                },
-                "max_results": {
-                    "type": "number",
-                    "description": "Maximum number of matches to return. Defaults to 50.",
-                    "default": 50,
-                },
-            },
-            "required": ["pattern"],
-        },
-        handler=_grep_handler,
     )
 
     manager.register_tool(
@@ -135,54 +101,6 @@ def _glob_sync(pattern: str, path: str = "."):
         matches = matches[:200]
         matches.append(f"... and {len(matches) - 200} more")
     return "\n".join(matches)
-
-
-def _grep_handler(
-    pattern: str, path: str = ".", include: str = None, max_results: int = 50
-):
-    return asyncio.to_thread(_grep_sync, pattern, path, include, max_results)
-
-
-def _grep_sync(
-    pattern: str, path: str = ".", include: str = None, max_results: int = 50
-):
-    root = Path(path).expanduser().resolve()
-    if not root.is_dir():
-        return f"Error: Directory not found: {path}"
-    try:
-        regex = re.compile(pattern)
-    except re.error as e:
-        return f"Error: Invalid regex pattern: {e}"
-
-    matches = []
-    try:
-        for p in root.rglob(include or "*"):
-            if not p.is_file():
-                continue
-            try:
-                text = p.read_text(encoding="utf-8", errors="replace")
-            except Exception:
-                logger.debug("Failed to read file for grep: %s", p)
-                continue
-            for i, line in enumerate(text.splitlines(), 1):
-                if regex.search(line):
-                    line_out = line
-                    if len(line_out) > 500:
-                        line_out = line_out[:500] + "..."
-                    matches.append(f"{p.relative_to(root)}:{i}:{line_out}")
-                    if len(matches) >= max_results:
-                        break
-            if len(matches) >= max_results:
-                break
-    except Exception as e:
-        return f"Error during grep: {e}"
-
-    if not matches:
-        return "No matches found."
-    result = "\n".join(matches)
-    if len(matches) >= max_results:
-        result += f"\n... truncated at {max_results} results"
-    return result
 
 
 def _list_directory_handler(path: str = ".", show_hidden: bool = False):

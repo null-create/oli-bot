@@ -7,7 +7,7 @@
   "required_tools": [
     "builtin__read_file",
     "builtin__glob",
-    "builtin__grep",
+    "builtin__run_command",
     "builtin__list_directory",
     "builtin__tree",
     "builtin__fetch",
@@ -21,7 +21,7 @@
     "allow_tools": [
       "builtin__read_file",
       "builtin__glob",
-      "builtin__grep",
+      "builtin__run_command",
       "builtin__list_directory",
       "builtin__tree",
       "builtin__fetch",
@@ -35,7 +35,6 @@
       "builtin__edit_file",
       "builtin__download_file",
       "builtin__upload_file",
-      "builtin__run_command",
       "builtin__websearch",
       "builtin__search_wikipedia",
       "builtin__search_github",

@@ -8,7 +8,6 @@
   "required_tools": [
     "builtin__read_file",
     "builtin__glob",
-    "builtin__grep",
     "builtin__list_directory",
     "builtin__tree",
     "builtin__run_command",
@@ -21,7 +20,6 @@
     "allow_tools": [
       "builtin__read_file",
       "builtin__glob",
-      "builtin__grep",
       "builtin__list_directory",
       "builtin__tree",
       "builtin__run_command",
