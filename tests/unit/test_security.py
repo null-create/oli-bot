@@ -131,6 +131,11 @@ def test_normal_commands_still_allowed():
     assert _is_command_allowed("ls -la") is None
     assert _is_command_allowed("grep foo bar.txt") is None
     assert _is_command_allowed("find . -name '*.py'") is None
+    assert _is_command_allowed("objdump -d ./app") is None
+    assert _is_command_allowed("objdump -f /bin/ls") is None
+    assert _is_command_allowed("readelf -h /bin/ls") is None
+    assert _is_command_allowed("nm /bin/ls") is None
+    assert _is_command_allowed("size /bin/ls") is None
 
 
 # ---------- SSRF --------------------------------------------------------------
