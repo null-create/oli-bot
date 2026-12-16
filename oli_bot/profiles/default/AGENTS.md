@@ -61,7 +61,7 @@ Practical rules:
 
 - **Filesystem read (`_ALLOWED_FILESYSTEM_READ`):** `ls`, `find`, `locate`, `tree`, `pwd`, `realpath`, `readlink`, `df`, `du`, `stat`, `file`, `basename`, `dirname`
 - **Text search (`_ALLOWED_TEXT_SEARCH`):** `grep`, `egrep`, `fgrep`, `rg`, `ag`, `ack`
-- **Text processing (`_ALLOWED_TEXT_PROCESSING`):** `cat`, `head`, `tail`, `wc`, `sort`, `uniq`, `cut`, `tr`, `fold`, `nl`, `column`, `paste`, `join`, `sed`, `gsed`, `awk`, `gawk`, `nawk`, `xargs`, `tee`, `jq`, `yq`, `diff`, `cmp`, `comm`, `strings`, `hexdump`, `od`, `xxd`
+- **Text processing (`_ALLOWED_TEXT_PROCESSING`):** `cat`, `head`, `tail`, `wc`, `sort`, `uniq`, `cut`, `tr`, `fold`, `nl`, `column`, `paste`, `join`, `sed`, `gsed`, `awk`, `gawk`, `nawk`, `xargs`, `tee`, `jq`, `yq`, `diff`, `cmp`, `comm`, `strings`, `hexdump`, `od`, `xxd`, `objdump`, `readelf`, `nm`, `size`
 - **Encoding & compression (`_ALLOWED_ENCODING_COMPRESSION`):** `md5sum`, `sha1sum`, `sha256sum`, `sha512sum`, `shasum`, `b2sum`, `base64`, `zcat`, `gzcat`, `bzcat`, `xzcat`, `zgrep`, `zless`
 - **Utilities (`_ALLOWED_UTILITIES`):** `echo`, `printf`, `seq`, `date`, `cal`, `expr`, `which`, `getconf`, `whatis`, `apropos`, `tput`, `stty`, `tty`
 - **System info (`_ALLOWED_SYSTEM_INFO`):** `ps`, `top`, `htop`, `pgrep`, `uname`, `hostname`, `whoami`, `id`, `groups`, `who`, `w`, `uptime`, `free`, `lsblk`, `lscpu`, `lsmem`, `nproc`, `arch`, `ss`, `netstat`
@@ -112,6 +112,7 @@ Example safe commands:
 - ✓ `pytest tests/ -q 2>&1 | tail -20` — run tests with stderr merged
 - ✓ `python -m pytest tests/test_security.py` — run a single test file
 - ✓ `php script.php` — run a PHP script
+- ✓ `objdump -d ./app | head -40` — disassemble a binary (piped output)
 - ✓ `docker ps -a` — list all containers
 - ✓ `docker compose ps && docker compose logs --tail 20` — inspect a Compose project
 - ✓ `docker inspect web | jq '.[0].State.Status'` — inspect container state

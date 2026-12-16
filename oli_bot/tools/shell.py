@@ -82,6 +82,10 @@ _ALLOWED_TEXT_PROCESSING: frozenset[str] = frozenset(
         "hexdump",
         "od",
         "xxd",
+        "objdump",
+        "readelf",
+        "nm",
+        "size",
     }
 )
 
@@ -392,17 +396,18 @@ def register_tools(manager: BuiltinToolManager) -> None:
         name="run_command",
         description="Run a shell command and return its output. "
         "Use this for text processing (grep, sed, awk, jq), listing files (ls, find), "
-        "reading files (cat, head, tail), process info (ps), disk usage (df, du), "
-        "running tests / scripts via language runtimes, and other CLI tasks. "
+        "reading files (cat, head, tail), inspecting binaries/executables (objdump, readelf, nm, size), "
+        "process info (ps), disk usage (df, du), running tests / scripts via language runtimes, "
+        "and other CLI tasks. "
         "Allowlist highlights: grep/rg/ag, sed, awk, xargs, jq/yq, tee, find, ls, cat, "
-        "head, tail, wc, sort, uniq, cut, tr, ps, df, du, diff, file, stat, sha*sum, "
-        "base64, echo, pwd. "
+        "head, tail, wc, sort, uniq, cut, tr, diff, file, stat, sha*sum, base64, echo, pwd, "
+        "strings, hexdump, od, xxd, objdump, readelf, nm, size. "
         "Language runtimes: python/python3/pytest, node/npm/npx, ruby, go, cargo/rustc, "
         "deno, bun, perl, lua, php, plus pip/pip3/uv/poetry/pipx — e.g. `python -m pytest tests/`, "
         "`pytest -q`, `node script.js`, `php script.php`. "
         "Pipes (|) and logical operators (&&, ||) are allowed and encouraged: "
         "e.g. `grep -rn TODO src/ | head -20`, `find . -name '*.py' | xargs grep -l TODO`, "
-        "`cat data.json | jq '.items[].name'`. "
+        "`cat data.json | jq '.items[].name'`, `objdump -d ./app | head -40`. "
         "When using `xargs -I` placeholders, quote them: `xargs -I '{}' cat '{}'`. "
         "Use the `workdir` parameter to change directory — `cd` is not persistent since "
         "each command runs in a fresh subshell. "
