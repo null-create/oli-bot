@@ -86,6 +86,7 @@ TAGLINES = [
     "Void where prohibited",
     "Batteries not included",
     "​Certified 100% organic synthetic thinking",
+    "Wave of the future, dude. 100% electronic."
 ]
 
 
