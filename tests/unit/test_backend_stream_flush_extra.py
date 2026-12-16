@@ -10,6 +10,7 @@ other three concrete backends.
 from __future__ import annotations
 
 import json
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -285,9 +286,16 @@ def _make_transformers() -> TransformersBackend:
     b._device = "cpu"
     b._dtype = "auto"
     b._loaded = False
+    b._loaded_model_id = None
     b._model = None
     b._tokenizer = None
+    b._processor = None
     b._eos_token_ids = None
+    b._mode = None
+    b._state_lock = threading.RLock()
+    b._async_lock = None
+    b._lock_loop = None
+    b._last_stop_event = None
     return b
 
 

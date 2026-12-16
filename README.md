@@ -61,6 +61,10 @@ pip install -e .        # editable dev install
 pip install oli-bot
 ```
 
+For local Transformers inference (including vision models), install the
+optional runtime stack:
+`pip install -e '.[transformers]'`.
+
 ## Quick start
 
 ```bash
@@ -137,7 +141,7 @@ Press `Ctrl+I` (the only interrupt key) while the assistant is streaming or runn
 
 On terminals without the Kitty keyboard protocol, `Ctrl+I` arrives as `Tab` (both are byte `0x09`). While a response is active both spellings interrupt; when nothing is running, `Tab` still drives autocomplete and focus navigation.
 
-> The Transformers backend cannot currently be interrupted mid-generation: its synchronous `TextIteratorStreamer` loop only observes cancellation once the current generation finishes. Local Transformers runs therefore stop at the next checkpoint, not instantly. Ollama, OpenAI, and HuggingFace backends cancel promptly.
+> The Transformers backend is interruptible: generation runs in a worker thread and an event-backed stopping criterion halts it at the next token after `Ctrl+I`. Model loading and worker-thread cleanup are bounded so the TUI stays responsive.
 
 ## Voice mode (experimental)
 
