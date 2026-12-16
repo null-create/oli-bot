@@ -80,16 +80,27 @@ Supports two modes controlled by `huggingface_remote`:
 
 ## Transformers
 
-Runs models locally via the HuggingFace `transformers` library with lazy model loading, GPU/CPU support, and XML-tag-based tool calling. Requires `transformers`, `torch`, and `accelerate` packages (declared in `pyproject.toml`). A GPU is recommended but CPU is supported.
+Runs models locally via the HuggingFace `transformers` library with lazy model loading, GPU/CPU support, and tool calling. Requires `transformers>=5.17`, `torch>=2.15`, `accelerate`, and (for vision models) `torchvision`; install with `pip install '.[transformers]'`. A GPU is recommended but CPU is supported.
 
-| Setting               | Default  | Env var                   |
-| --------------------- | -------- | ------------------------- |
-| `transformers_model`  | `""`     | `OLI_TRANSFORMERS_MODEL`  |
-| `transformers_device` | `"auto"` | `OLI_TRANSFORMERS_DEVICE` |
-| `transformers_dtype`  | `"auto"` | `OLI_TRANSFORMERS_DTYPE`  |
+Two modes are selected with `transformers_is_multi_model`:
+
+- **Text** (`false`, default) — `AutoTokenizer` + `AutoModelForCausalLM`; attached images fall back to a text placeholder.
+- **Multimodal** (`true`) — `AutoProcessor` + `AutoModelForMultimodalLM`; each message is templated as content blocks, and attached bytes are decoded to PIL images so `apply_chat_template(..., tokenize=True)` produces `pixel_values` alongside `input_ids`. The full encoded batch is passed to `generate()`.
+
+Both modes reuse the chat-completions history formatter, so `role=tool` messages and assistant `tool_calls` stay native when the template accepts them. Templates that reject native tool fields fall back to the legacy flattened text form once. Tool arguments are never double-encoded: JSON-string arguments from history are decoded to dicts before rendering. When a model ships a tokenizer `response_template`, `parse_response()` is used first (with the prompt as `prefix=`); the `<tool_call>{...}</tool_call>` parser remains the fallback and still surfaces malformed calls as `TOOL_CALL_PARSE_ERROR`. Tool markup is filtered out of streamed text before it reaches the UI.
+
+Changing the active model (TUI `/model ...`, or a per-call `generate(model=...)` for the small-model tier) unloads the previous model and reloads the requested one under a lock. Model loading and generation run in worker threads; streaming is bridged through an `asyncio.Queue`, and an event-backed `StoppingCriteria` stops the generation thread at the next token when a turn is interrupted. Streaming usage uses exact counts from the returned token IDs (or the stopping criteria) and falls back to an estimate only when neither is available. `finish_reason` is `tool_calls` when a tool call was parsed, otherwise `stop`.
+
+| Setting                       | Default  | Env var                            |
+| ----------------------------- | -------- | ---------------------------------- |
+| `transformers_model`          | `""`     | `OLI_TRANSFORMERS_MODEL`           |
+| `transformers_small_model`    | `""`     | `OLI_TRANSFORMERS_SMALL_MODEL`     |
+| `transformers_device`         | `"auto"` | `OLI_TRANSFORMERS_DEVICE`          |
+| `transformers_dtype`          | `"auto"` | `OLI_TRANSFORMERS_DTYPE`           |
+| `transformers_is_multi_model` | `false`  | `OLI_TRANSFORMERS_IS_MULTI_MODEL`  |
 
 - `transformers_device`: `auto` (lets `accelerate` pick), `cuda`, or `cpu`.
-- `transformers_dtype`: `auto`, `float16`, `bfloat16`, or `float32`.
+- `transformers_dtype`: `auto`, `float16`, `bfloat16`, or `float32`. `balanced` is accepted as a legacy `device_map` value and is never passed as a dtype.
 
 ## Model tier switching
 

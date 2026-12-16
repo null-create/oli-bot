@@ -29,13 +29,13 @@ RUN mkdir -p /app/logs
 # pulled.  torch is not declared in pyproject.toml (the Transformers backend
 # imports it lazily); it is pinned and installed here instead.  Because the
 # CPU wheel is already present, the later `pip install .` will see
-# torch>=2.10 as satisfied and skip re-resolving it.
+# torch>=2.15 as satisfied and skip re-resolving it.
 RUN pip install --no-cache-dir \
-    torch>=2.10.0 \
+    torch>=2.15.0 \
     --index-url https://download.pytorch.org/whl/cpu
 
 # ── Transformers and accelerate ───────────────────────────────────────────────
-RUN pip install --no-cache-dir transformers>=4.40 accelerate>=0.2
+RUN pip install --no-cache-dir transformers>=5.17 accelerate>=1.15
 
 # ── Install the package ───────────────────────────────────────────────────────
 # pyproject.toml is the single source of truth for all remaining dependencies.
