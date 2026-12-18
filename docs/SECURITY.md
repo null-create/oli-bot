@@ -18,14 +18,14 @@ Nothing in category 2 or 3 is bypassable by asking nicely, rephrasing, or wrappi
 
 ### Tiers
 
-| Tier                                  | Behavior                                                                                                    | Tools                                                                                                                                                                                    |
-| ------------------------------------- | ----------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Always prompt**                     | Every call requires a decision, workspace or not                                                            | `write_file`, `edit_file`, `download_file`, `upload_file`, and `arxiv` with `action=read|download` (for the resolved `out_dir`)                                                           |
-| **Workspace-conditional**             | Prompts only when targeting a path outside the configured workspace; if no workspace is set, always prompts | `read_file`, `view_image`, `glob`, `list_directory`, `tree`, `run_command`                                                                                                       |
-| **Sensitive-file override**           | Prompts even _inside_ the workspace                                                                         | any read against `.env*`, `*.pem`, `*.key`, `~/.ssh/`, `~/.aws/`, or filenames containing `secret`/`credential`/`password`/`token`                                                       |
-| **Sensitive-pattern override**        | Prompts even inside the workspace                                                                           | `glob` calls whose pattern references sensitive keywords                                                                                                      |
-| **Outbound, unprompted but filtered** | No permission prompt, but every request is checked by the SSRF guard before it's allowed to resolve         | `fetch`, `download_file`, `upload_file`, `search_github`, `arxiv` (all actions, including redirect hops), the URL branch of `view_image`                                                   |
-| **Unrestricted**                      | No permission gating at all                                                                                 | `websearch`, `search_wikipedia`, `search_stackoverflow`, `search_open_library`, `think`, `todowrite`, `notebook`, and `arxiv` with `action=search|metadata` (network-backed ones are still subject to offline mode) |
+| Tier                                  | Behavior                                                                                                    | Tools                                                                                                                                             |
+| ------------------------------------- | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| **Always prompt**                     | Every call requires a decision, workspace or not                                                            | `write_file`, `edit_file`, `download_file`, `upload_file`, and `arxiv` with `action=read                                                          | download`(for the resolved`out_dir`)                              |
+| **Workspace-conditional**             | Prompts only when targeting a path outside the configured workspace; if no workspace is set, always prompts | `read_file`, `view_image`, `glob`, `list_directory`, `tree`, `run_command`                                                                        |
+| **Sensitive-file override**           | Prompts even _inside_ the workspace                                                                         | any read against `.env*`, `*.pem`, `*.key`, `~/.ssh/`, `~/.aws/`, or filenames containing `secret`/`credential`/`password`/`token`                |
+| **Sensitive-pattern override**        | Prompts even inside the workspace                                                                           | `glob` calls whose pattern references sensitive keywords                                                                                          |
+| **Outbound, unprompted but filtered** | No permission prompt, but every request is checked by the SSRF guard before it's allowed to resolve         | `fetch`, `download_file`, `upload_file`, `search_github`, `arxiv` (all actions, including redirect hops), the URL branch of `view_image`          |
+| **Unrestricted**                      | No permission gating at all                                                                                 | `websearch`, `search_wikipedia`, `search_stackoverflow`, `search_open_library`, `think`, `todowrite`, `notebook`, and `arxiv` with `action=search | metadata` (network-backed ones are still subject to offline mode) |
 
 Every prompt that does fire offers exactly three choices: **Allow once**, **Allow for session**, or **Deny**. Session grants live for the lifetime of the TUI process and are not persisted to disk.
 
@@ -119,12 +119,12 @@ Each sub-agent also declares how much of its output may cross back to the root, 
 
 Effective policy:
 
-| Sensitivity    | Minimum policy      | Backend must be        |
-| -------------- | ------------------- | ---------------------- |
-| `public`       | `unrestricted`      | any                    |
-| `internal`     | `unrestricted`      | any                    |
-| `confidential` | `redact-on-return`  | local or trusted       |
-| `restricted`   | `local-only`        | local or trusted       |
+| Sensitivity    | Minimum policy     | Backend must be  |
+| -------------- | ------------------ | ---------------- |
+| `public`       | `unrestricted`     | any              |
+| `internal`     | `unrestricted`     | any              |
+| `confidential` | `redact-on-return` | local or trusted |
+| `restricted`   | `local-only`       | local or trusted |
 
 A policy weaker than the sensitivity minimum (e.g. `restricted` + `redact-on-return`) is rejected, and the agent is skipped with a logged error. Unknown policy/sensitivity/redactor values fail closed.
 
@@ -135,7 +135,7 @@ The boundary has two sides:
 
 `dispatch` tasks may carry an optional `sensitivity`; a task declared more sensitive than the target agent's `data_sensitivity` is rejected before execution and still emits a safe started/progress/completed lifecycle so operators see it. Audit metadata (`audit_egress`, enabled by `egress_audit_enabled`) records session/task/agent, policy, backend zone, decision, character counts, and redaction counts — never raw content.
 
-**Remaining limitation:** the ingress filter only removes *declared* network tools. `run_command` and allowlisted interpreters can still exfiltrate data if a sensitive agent's profile grants shell access. Deny `run_command` for high-sensitivity profiles; the shell allowlist is a sandboxing boundary, not a data-loss-prevention boundary.
+**Remaining limitation:** the ingress filter only removes _declared_ network tools. `run_command` and allowlisted interpreters can still exfiltrate data if a sensitive agent's profile grants shell access. Deny `run_command` for high-sensitivity profiles; the shell allowlist is a sandboxing boundary, not a data-loss-prevention boundary.
 
 ## API server trust model
 
@@ -159,6 +159,7 @@ Stated plainly, so nobody discovers these the hard way:
 - **Session permission grants are process-lifetime only.** They are not persisted, but they are also not scoped more narrowly than "the rest of this process" — a session-granted tool stays granted for every subsequent call in that TUI process, not just the current task.
 - **Transformers backend cancellation is not instant.** Ctrl+I / WebSocket interrupt cancels the surrounding task, but the local Transformers backend's synchronous `TextIteratorStreamer` loop only observes cancellation after the current generation finishes. Ollama, OpenAI, and HuggingFace backends cancel promptly; shell subprocesses and dispatch fan-outs are killed/cancelled immediately.
 - **API auto-approval can still be turned back on.** `api_server.permission_mode = "auto"` restores the pre-prompt behaviour for all WebSocket clients. Treat that setting as equivalent to exposing the port with no human gate.
+- **Local MCP Servers may still spawn network processes, even in offline-mode:** Locally running mcp servers that are configured to work with the harness may, depending on the implementation, spawn network processes that may not be caught when `oli` is in `offline` mode.
 
 ## Verifying this yourself
 
