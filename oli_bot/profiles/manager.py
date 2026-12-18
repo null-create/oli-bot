@@ -107,3 +107,44 @@ class ProfileManager:
         manifest = auto_generate_manifest(name)
         dump_profile_manifest(manifest, Path.joinpath(profile_dir, "profile.json"))
         return agends_path
+
+    def allow_mcp_server(self, profile_name: str, server_name: str) -> ProfileManifest:
+        """Add an MCP server tool-pattern to a profile's allow list and persist it.
+
+        The pattern uses the MCP tool naming convention ``<server>__*``.
+        Returns the updated manifest. Raises ValueError if the profile has no
+        manifest directory.
+        """
+        pattern = f"{server_name}__*"
+        profile_dir = Path.joinpath(self.profiles_dir, profile_name)
+        manifest_path = Path.joinpath(profile_dir, "profile.json")
+        if not profile_dir.is_dir():
+            raise ValueError(f"Profile directory '{profile_name}' not found at {profile_dir}")
+
+        if manifest_path.is_file():
+            manifest = load_profile_manifest(manifest_path)
+        else:
+            is_default = profile_name == "default"
+            manifest = auto_generate_manifest(profile_name, is_default=is_default)
+
+        allow = list(manifest.permissions.allow_tools)
+        deny = list(manifest.permissions.deny_tools)
+
+        # If already allowed (exact or wildcard that covers it), don't duplicate.
+        if pattern not in allow:
+            # Common case: profile allows all builtin tools but has no MCP wildcard;
+            # adding the specific server pattern is enough. Avoid adding when a
+            # broader pattern like '*__*' or '*' already exists.
+            covered = any(
+                p in ("*", f"{server_name}__*", "*__*") for p in allow
+            )
+            if not covered:
+                allow.append(pattern)
+
+        # Remove an exact deny for this server pattern if present (user is opting in).
+        deny = [p for p in deny if p != pattern]
+
+        manifest.permissions.allow_tools = allow
+        manifest.permissions.deny_tools = deny
+        dump_profile_manifest(manifest, manifest_path)
+        return manifest

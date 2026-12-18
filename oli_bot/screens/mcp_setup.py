@@ -6,7 +6,7 @@ from typing import Any, Dict, Optional
 from textual.app import ComposeResult
 from textual.containers import Container, Horizontal
 from textual.screen import ModalScreen
-from textual.widgets import Button, Input, Label, RadioButton, RadioSet
+from textual.widgets import Button, Checkbox, Input, Label, RadioButton, RadioSet
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +53,9 @@ class MCPSetupScreen(ModalScreen[Optional[Dict[str, Any]]]):
     Input:focus {
         border: round $primary;
     }
+    #mcp-add-to-profile {
+        margin: 0 0 1 0;
+    }
     #mcp-stdio-fields { display: none; height: auto; }
     #mcp-http-fields { display: none; height: auto; }
     .transport-stdio #mcp-stdio-fields { display: block; }
@@ -62,7 +65,10 @@ class MCPSetupScreen(ModalScreen[Optional[Dict[str, Any]]]):
     BINDINGS = [("escape", "cancel", "Cancel")]
 
     def __init__(
-        self, existing: Optional[Dict[str, Any]] = None, **kwargs: Any
+        self,
+        existing: Optional[Dict[str, Any]] = None,
+        profile_name: Optional[str] = None,
+        **kwargs: Any,
     ) -> None:
         """Create an MCP setup screen.
 
@@ -74,9 +80,13 @@ class MCPSetupScreen(ModalScreen[Optional[Dict[str, Any]]]):
             produces (``name``, ``transport``, and transport-specific fields).
             The name field is made read-only in edit mode so the server
             identity cannot be accidentally changed.
+        profile_name:
+            Active profile name. When provided, shows an option to add the
+            server's tool pattern to the profile's permission manifest.
         """
         super().__init__(**kwargs)
         self._existing = existing
+        self._profile_name = profile_name
 
     def compose(self) -> ComposeResult:
         is_edit = self._existing is not None
@@ -123,6 +133,9 @@ class MCPSetupScreen(ModalScreen[Optional[Dict[str, Any]]]):
                     id="mcp-env",
                     classes="mcp-input",
                 )
+            if self._profile_name and self._profile_name != "none":
+                label = f"Add to current agent profile permissions ({self._profile_name})"
+                yield Checkbox(label, id="mcp-add-to-profile", value=False)
             with Horizontal(id="mcp-buttons"):
                 yield Button("Save", variant="primary", id="mcp-save")
                 yield Button("Cancel", id="mcp-cancel")
@@ -173,6 +186,12 @@ class MCPSetupScreen(ModalScreen[Optional[Dict[str, Any]]]):
             idx = rs.pressed_index
             transport = str(rs.children[idx].label) if idx is not None else "stdio"
 
+            add_to_profile = False
+            try:
+                add_to_profile = self.query_one("#mcp-add-to-profile", Checkbox).value
+            except Exception:
+                add_to_profile = False
+
             if not name:
                 self._show_error("Server name is required")
                 return
@@ -191,6 +210,7 @@ class MCPSetupScreen(ModalScreen[Optional[Dict[str, Any]]]):
                         "transport": "http",
                         "url": url,
                         "api_token": api_token,
+                        "add_to_profile": add_to_profile,
                     }
                 )
             else:
@@ -217,6 +237,7 @@ class MCPSetupScreen(ModalScreen[Optional[Dict[str, Any]]]):
                         "command": cmd,
                         "args": args,
                         "env": env,
+                        "add_to_profile": add_to_profile,
                     }
                 )
 

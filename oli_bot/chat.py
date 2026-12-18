@@ -1031,7 +1031,9 @@ class OliBot(App):
 
     @work(exclusive=False)
     async def _mcp_add(self) -> None:
-        result = await self.push_screen_wait(MCPSetupScreen())
+        result = await self.push_screen_wait(
+            MCPSetupScreen(profile_name=self.agent.profile_name)
+        )
         if result is None:
             return
         try:
@@ -1044,9 +1046,10 @@ class OliBot(App):
                 url=result.get("url", ""),
                 api_token=result.get("api_token"),
             )
-            self._add_message(
-                "System", f"MCP server [bold]{result['name']}[/bold] added."
-            )
+            msg = f"MCP server [bold]{result['name']}[/bold] added."
+            if result.get("add_to_profile"):
+                msg += self._apply_mcp_profile_permission(result["name"])
+            self._add_message("System", msg)
         except ValueError as e:
             self._add_message("System", f"[red]{e}[/red]")
 
@@ -1066,7 +1069,9 @@ class OliBot(App):
             "url": cfg.url,
             "api_token": cfg.api_token,
         }
-        result = await self.push_screen_wait(MCPSetupScreen(existing=existing))
+        result = await self.push_screen_wait(
+            MCPSetupScreen(existing=existing, profile_name=self.agent.profile_name)
+        )
         if result is None:
             return
         try:
@@ -1079,7 +1084,10 @@ class OliBot(App):
                 url=result.get("url", ""),
                 api_token=result.get("api_token"),
             )
-            self._add_message("System", f"MCP server [bold]{name}[/bold] updated.")
+            msg = f"MCP server [bold]{name}[/bold] updated."
+            if result.get("add_to_profile"):
+                msg += self._apply_mcp_profile_permission(name)
+            self._add_message("System", msg)
         except ValueError as e:
             self._add_message("System", f"[red]{e}[/red]")
 
@@ -1106,6 +1114,46 @@ class OliBot(App):
             self._add_message("System", f"MCP server [bold]{name}[/bold] removed.")
         except ValueError as e:
             self._add_message("System", f"[red]{e}[/red]")
+
+    def _apply_mcp_profile_permission(self, server_name: str) -> str:
+        """Persist and apply an allow rule for an MCP server to the active profile.
+
+        Returns a human-readable status suffix for the system message.
+        """
+        profile_name = self.agent.profile_name
+        if not profile_name or profile_name == "none":
+            return "\n[yellow]No active profile to update.[/yellow]"
+
+        pattern = f"{server_name}__*"
+        try:
+            manifest = self.agent.profile_manager.allow_mcp_server(profile_name, server_name)
+        except Exception as e:
+            logger.warning("Failed to update profile permissions for MCP server '%s': %s", server_name, e)
+            return f"\n[red]Failed to update profile permissions: {e}[/red]"
+
+        # Refresh in-memory profile data so the enforcer picks up the change now.
+        try:
+            self.agent.load_profile(profile_name)
+        except Exception as e:
+            logger.warning("Failed to reload profile '%s' after permission update: %s", profile_name, e)
+            return (
+                f"\n[yellow]Updated profile manifest on disk, but failed to reload in memory: {e}[/yellow]"
+            )
+
+        # If a broader deny still blocks the server, warn the user.
+        enforcer = self.agent.permission_enforcer
+        if enforcer is not None and not enforcer.check_tool(f"{server_name}__example"):
+            return (
+                f"\n[yellow]Added [bold]{pattern}[/bold] to {profile_name} allow_tools, "
+                f"but a deny rule still blocks it. Check the profile manifest.[/yellow]"
+            )
+
+        allow = manifest.permissions.allow_tools
+        if pattern in allow:
+            return f"\nAdded [bold]{pattern}[/bold] to [bold]{profile_name}[/bold] profile permissions."
+        return (
+            f"\n[bold]{profile_name}[/bold] profile already allows [bold]{pattern}[/bold]."
+        )
 
     def _handle_sessions(self, text: str) -> None:
         parts = text.split(maxsplit=2)
