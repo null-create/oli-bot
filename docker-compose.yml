@@ -16,8 +16,9 @@ services:
     restart: "unless-stopped"
     working_dir: /app
     volumes:
-      - ~/.config/oli:/app/.config/oli
+      - oli-configs:/app/.config/oli
       - oli-logs:/app/logs
 
 volumes:
+  oli-configs:
   oli-logs:
