@@ -17,7 +17,6 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 import re
-import time
 import argparse
 import asyncio
 import logging
@@ -97,6 +96,7 @@ from .screens import (
     SubAgentViewScreen,
     ConfigScreen,
     TodoWidget,
+    ToolCallsPanel,
     TAGLINES,
 )
 
@@ -475,7 +475,6 @@ class OliBot(App):
         self.store = ConversationStore()
         self.workspace_manager = WorkspaceManager()
         self.current_session_id: str = ""
-        self._last_tool_widget: Static | None = None
         # Deferred until on_mount: _verify_offline() mounts a message panel.
         self._verify_offline_on_mount = False
         # Turn interruption (Ctrl+I): the active worker, the turn it belongs
@@ -2629,8 +2628,6 @@ class OliBot(App):
         ICON_SUCCESS = "\\[^_^]"
         ICON_ERROR = "\\[x_x]"
         ICON_EMPTY = "\\[-_-]"
-        ICON_THINK = "\\[o.o]"
-        ICON_ESCUP = ">>"
 
         _spinner = {"widget": None, "timer": None, "idx": 0}
 
@@ -2670,6 +2667,7 @@ class OliBot(App):
         think_widget: Collapsible | None = None
         think_inner: Static | None = None
         think_text = ""
+        tool_calls_widget: ToolCallsPanel | None = None
         # Track whether an Error event was already shown for the current
         # tool-loop round so that AgentDone(full_text="") — which is emitted
         # as a history-safety sentinel after every error path — does NOT
@@ -2690,55 +2688,20 @@ class OliBot(App):
                 match event:
                     case ToolCallExecuting(name, parameters):
                         stop_spinner()
-                        if parameters:
-                            params = ", ".join(
-                                f"{k}={v}" for k, v in parameters.items()
-                            )
-                            if len(params) > 100:
-                                params = params[:100] + "…"
-                            base = (
-                                f"[bold]{rich_escape(str(name))}[/bold]"
-                                f"  [dim]· {rich_escape(params)}[/dim]"
-                            )
-                        else:
-                            base = f"[bold]{rich_escape(str(name))}[/bold]"
-                        content = f"[dim]◐[/dim] {base}"
-                        widget = Static(content, classes="message")
-                        widget.plain_text = content
-                        # Only tool widgets keep Rich markup in plain_text;
-                        # user/assistant widgets store literal text. The copy
-                        # paths use this flag to avoid parsing literal user
-                        # text like "[bold]" as markup.
-                        widget._plain_is_markup = True
-                        widget._tool_base = base
-                        widget._tool_start = time.monotonic()
-                        await chat_log.mount(widget)
+                        if tool_calls_widget is None:
+                            tool_calls_widget = ToolCallsPanel()
+                            await chat_log.mount(tool_calls_widget)
+                            chat_log.scroll_end(animate=False)
+                        tool_calls_widget.begin_tool_call(str(name), parameters or {})
                         chat_log.scroll_end(animate=False)
-                        self._last_tool_widget = widget
                     case ToolCallResult(name, result):
                         await start_spinner()
-                        widget = self._last_tool_widget
-                        if widget is not None:
-                            is_error = str(result).lstrip().startswith("Error")
-                            icon = "[red]✗[/red]" if is_error else "[green]✓[/green]"
-                            start = getattr(widget, "_tool_start", None)
-                            elapsed = (
-                                f"  [dim]· {time.monotonic() - start:.1f}s[/dim]"
-                                if start is not None
-                                else ""
+                        if tool_calls_widget is not None:
+                            tool_calls_widget.finish_tool_call(
+                                str(name),
+                                str(result),
+                                debug=(self.config.log_level == "DEBUG"),
                             )
-                            base = getattr(
-                                widget,
-                                "_tool_base",
-                                f"[bold]{rich_escape(str(name))}[/bold]",
-                            )
-                            updated = f"{icon} {base}{elapsed}"
-                            if self.config.log_level == "DEBUG":
-                                result_text = rich_escape(str(result)[:2000])
-                                updated += f"\n  [dim]{result_text}[/dim]"
-                            widget.update(updated)
-                            widget.plain_text = updated
-                        self._last_tool_widget = None
                     case AssistantResponse(content):
                         if self._interrupt_requested == turn_id:
                             break
@@ -2762,6 +2725,7 @@ class OliBot(App):
                         think_widget = None
                         think_inner = None
                         think_text = ""
+                        tool_calls_widget = None
                         _had_error = False
                     case ThinkingChunk(text=thinking_text):
                         stop_spinner()
@@ -2939,17 +2903,12 @@ class OliBot(App):
                         msg_widget.plain_text = full_response
                     except Exception:
                         logger.warning("Failed to mark response as interrupted")
-                if self._last_tool_widget is not None:
+                if tool_calls_widget is not None:
                     try:
-                        base = getattr(
-                            self._last_tool_widget, "_tool_base", "tool call"
-                        )
-                        self._last_tool_widget.update(
-                            f"[yellow]◐[/yellow] {base}  [dim]· interrupted[/dim]"
-                        )
+                        tool_calls_widget.mark_interrupted()
                     except Exception:
-                        logger.warning("Failed to mark tool call as interrupted")
-                    self._last_tool_widget = None
+                        logger.warning("Failed to mark tool calls as interrupted")
+                    tool_calls_widget = None
                 self._interrupt_requested = None
             self._save_session()
             stop_spinner()
