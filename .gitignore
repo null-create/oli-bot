@@ -2,6 +2,7 @@ venv
 .venv
 .vscode
 .env
+.agents
 .local
 *.egg-info
 __pycache__
