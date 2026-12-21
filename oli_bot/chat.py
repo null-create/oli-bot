@@ -141,6 +141,15 @@ def _collapse(text: str) -> str:
         return one_line[: _TOOL_SUMMARY_LEN - 1] + "…"
     return one_line
 
+def _escape_markup(text: object) -> str:
+    """Escape untrusted text for safe interpolation into Rich markup.
+
+    ``rich.markup.escape`` misses unclosed tag-like tokens (no closing ``]``),
+    which can appear after truncation and break markup parsing.
+    """
+    return str(text).replace("\\", "\\\\").replace("[", "\\[")
+
+
 
 def _history_entries(
     messages: list[Message],
@@ -192,15 +201,15 @@ def _history_entries(
             if args:
                 plain = f"{name} {args}"
                 body = (
-                    f"{icon} [bold]{rich_escape(name)}[/bold]"
-                    f"  [dim]· {rich_escape(_collapse(args))}[/dim]"
+                    f"{icon} [bold]{_escape_markup(name)}[/bold]"
+                    f"  [dim]· {_escape_markup(_collapse(args))}[/dim]"
                 )
             else:
-                body = f"{icon} [bold]{rich_escape(name)}[/bold]"
+                body = f"{icon} [bold]{_escape_markup(name)}[/bold]"
             if failed:
                 reason = _collapse(result_text)
                 plain = f"{plain}\n{reason}"
-                body += f"  [red]{rich_escape(reason)}[/red]"
+                body += f"  [red]{_escape_markup(reason)}[/red]"
             entries.append(("Tool Result", plain, body, msg.timestamp))
             if match is not None:
                 pending.remove(match)

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import time
 
-from rich.markup import escape as rich_escape
 from textual.widgets import Collapsible, Static
 
 
