@@ -66,6 +66,25 @@ def test_mark_interrupted_updates_running_entries_only():
     assert done["status"] == "done"
     assert "interrupted" in panel.title
 
+def test_tool_call_markup_escapes_untrusted_unclosed_tags():
+    """Regression: rich.markup.escape misses unclosed tag-like tokens (no ']'),
+    so truncated args/results like ``[foo='u…`` could break Rich parsing."""
+    from rich.markup import render
+
+    panel = ToolCallsPanel()
+    panel.begin_tool_call("builtin__run_command", {"command": "x=[foo='u"})
+    panel.finish_tool_call(
+        "builtin__run_command",
+        "Error: bad [link='unterminated",
+        debug=True,
+    )
+    # Must parse as Rich markup without raising MarkupError.
+    render(panel._render_details())
+    details = panel._render_details()
+    assert "builtin__run_command" in details
+    assert "unterminated" in details
+
+
 
 class _FakeAgent:
     mode = "agent"

@@ -6,6 +6,18 @@ from rich.markup import escape as rich_escape
 from textual.widgets import Collapsible, Static
 
 
+def _escape_markup(text: object) -> str:
+    """Escape untrusted text for safe interpolation into Rich markup.
+
+    ``rich.markup.escape`` only escapes bracket sequences that look like
+    complete tags (and requires a closing ``]``). Tool names/args/results are
+    untrusted and may be truncated mid-tag, so an unclosed ``[tag=...`` token
+    can make Rich consume our closing markup and raise ``MarkupError``.
+    Escaping all backslashes and brackets keeps content literal.
+    """
+    return str(text).replace("\\", "\\\\").replace("[", "\\[")
+
+
 def _format_params(parameters: dict) -> str:
     if not parameters:
         return ""
@@ -74,9 +86,9 @@ class ToolCallsPanel(Collapsible):
 
     def begin_tool_call(self, name: str, parameters: dict) -> dict:
         params = _format_params(parameters)
-        base = f"[bold]{rich_escape(str(name))}[/bold]"
+        base = f"[bold]{_escape_markup(name)}[/bold]"
         if params:
-            base += f"  [dim]· {rich_escape(params)}[/dim]"
+            base += f"  [dim]· {_escape_markup(params)}[/dim]"
         entry = {
             "name": str(name),
             "params": params,
@@ -118,7 +130,7 @@ class ToolCallsPanel(Collapsible):
         if entry.get("params"):
             plain += f" · {entry['params']}"
         if debug:
-            result_text = rich_escape(str(result)[:2000])
+            result_text = _escape_markup(str(result)[:2000])
             line += f"\n  [dim]{result_text}[/dim]"
             plain += f"\n  {str(result)[:2000]}"
         entry["status"] = "error" if is_error else "done"
