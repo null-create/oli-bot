@@ -141,6 +141,7 @@ def _collapse(text: str) -> str:
         return one_line[: _TOOL_SUMMARY_LEN - 1] + "…"
     return one_line
 
+
 def _escape_markup(text: object) -> str:
     """Escape untrusted text for safe interpolation into Rich markup.
 
@@ -148,7 +149,6 @@ def _escape_markup(text: object) -> str:
     which can appear after truncation and break markup parsing.
     """
     return str(text).replace("\\", "\\\\").replace("[", "\\[")
-
 
 
 def _history_entries(
@@ -1134,19 +1134,27 @@ class OliBot(App):
 
         pattern = f"{server_name}__*"
         try:
-            manifest = self.agent.profile_manager.allow_mcp_server(profile_name, server_name)
+            manifest = self.agent.profile_manager.allow_mcp_server(
+                profile_name, server_name
+            )
         except Exception as e:
-            logger.warning("Failed to update profile permissions for MCP server '%s': %s", server_name, e)
+            logger.warning(
+                "Failed to update profile permissions for MCP server '%s': %s",
+                server_name,
+                e,
+            )
             return f"\n[red]Failed to update profile permissions: {e}[/red]"
 
         # Refresh in-memory profile data so the enforcer picks up the change now.
         try:
             self.agent.load_profile(profile_name)
         except Exception as e:
-            logger.warning("Failed to reload profile '%s' after permission update: %s", profile_name, e)
-            return (
-                f"\n[yellow]Updated profile manifest on disk, but failed to reload in memory: {e}[/yellow]"
+            logger.warning(
+                "Failed to reload profile '%s' after permission update: %s",
+                profile_name,
+                e,
             )
+            return f"\n[yellow]Updated profile manifest on disk, but failed to reload in memory: {e}[/yellow]"
 
         # If a broader deny still blocks the server, warn the user.
         enforcer = self.agent.permission_enforcer
@@ -1159,9 +1167,7 @@ class OliBot(App):
         allow = manifest.permissions.allow_tools
         if pattern in allow:
             return f"\nAdded [bold]{pattern}[/bold] to [bold]{profile_name}[/bold] profile permissions."
-        return (
-            f"\n[bold]{profile_name}[/bold] profile already allows [bold]{pattern}[/bold]."
-        )
+        return f"\n[bold]{profile_name}[/bold] profile already allows [bold]{pattern}[/bold]."
 
     def _handle_sessions(self, text: str) -> None:
         parts = text.split(maxsplit=2)
@@ -2743,7 +2749,7 @@ class OliBot(App):
                             think_widget = Collapsible(
                                 think_inner,
                                 title="💭 Thinking...",
-                                collapsed=False,
+                                collapsed=True,
                                 classes="message",
                             )
                             await chat_log.mount(think_widget)
@@ -3101,8 +3107,12 @@ class OliBot(App):
             # Merge pre-rejected runs (not dispatched) into the result.
             rejected = [r for r in runs if r not in dispatch_runs]
             if rejected:
-                rej_text = "\n\n".join(f"## {r.agent_name}\n{r.egress_text}" for r in rejected)
-                aggregated = (rej_text + ("\n\n" + aggregated if aggregated else "")).strip()
+                rej_text = "\n\n".join(
+                    f"## {r.agent_name}\n{r.egress_text}" for r in rejected
+                )
+                aggregated = (
+                    rej_text + ("\n\n" + aggregated if aggregated else "")
+                ).strip()
         finally:
             self._sync_sub_agent_tree()
             self._stop_sub_tree_timer()
