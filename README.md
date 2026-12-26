@@ -25,10 +25,6 @@
 
 A lightweight, terminal-based AI agent harness for local-first, vendor-agnostic setups: bundled/drop-in personas with scoped tool sets, MCP extensibility, and configurable agent pools the root agent can delegate to at runtime.
 
-## Interface
-
-![olibot-screnshot](/docs/assets/example.PNG)
-
 ## Features
 
 - **Declarative sub-agent pooling (optional)** — with `--use-pool`, the root agent can fan tasks out concurrently to vendor-agnostic sub-agents defined in an optional [agents.yaml](agents.yaml) file via a `dispatch` tool. Each pool entry binds a model _and_ a backend, so dispatch decisions are also compute-location decisions — a frontier model can plan while sensitive work stays on a local model, or a local root can fan out to faster remote SLMs for latency-sensitive tool calls. Per-agent `data_sensitivity` / `egress` policies govern both what tools a sub-agent may use and what may flow back into the root: `redact-on-return` strips secrets/PII/paths, `local-only` returns a receipt, and sensitive agents lose network tools automatically.
