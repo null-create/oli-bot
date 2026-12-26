@@ -17,7 +17,6 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 import re
-import time
 import argparse
 import asyncio
 import logging
@@ -97,6 +96,7 @@ from .screens import (
     SubAgentViewScreen,
     ConfigScreen,
     TodoWidget,
+    ToolCallsPanel,
     TAGLINES,
 )
 
@@ -140,6 +140,15 @@ def _collapse(text: str) -> str:
     if len(one_line) > _TOOL_SUMMARY_LEN:
         return one_line[: _TOOL_SUMMARY_LEN - 1] + "…"
     return one_line
+
+
+def _escape_markup(text: object) -> str:
+    """Escape untrusted text for safe interpolation into Rich markup.
+
+    ``rich.markup.escape`` misses unclosed tag-like tokens (no closing ``]``),
+    which can appear after truncation and break markup parsing.
+    """
+    return str(text).replace("\\", "\\\\").replace("[", "\\[")
 
 
 def _history_entries(
@@ -192,15 +201,15 @@ def _history_entries(
             if args:
                 plain = f"{name} {args}"
                 body = (
-                    f"{icon} [bold]{rich_escape(name)}[/bold]"
-                    f"  [dim]· {rich_escape(_collapse(args))}[/dim]"
+                    f"{icon} [bold]{_escape_markup(name)}[/bold]"
+                    f"  [dim]· {_escape_markup(_collapse(args))}[/dim]"
                 )
             else:
-                body = f"{icon} [bold]{rich_escape(name)}[/bold]"
+                body = f"{icon} [bold]{_escape_markup(name)}[/bold]"
             if failed:
                 reason = _collapse(result_text)
                 plain = f"{plain}\n{reason}"
-                body += f"  [red]{rich_escape(reason)}[/red]"
+                body += f"  [red]{_escape_markup(reason)}[/red]"
             entries.append(("Tool Result", plain, body, msg.timestamp))
             if match is not None:
                 pending.remove(match)
@@ -475,7 +484,6 @@ class OliBot(App):
         self.store = ConversationStore()
         self.workspace_manager = WorkspaceManager()
         self.current_session_id: str = ""
-        self._last_tool_widget: Static | None = None
         # Deferred until on_mount: _verify_offline() mounts a message panel.
         self._verify_offline_on_mount = False
         # Turn interruption (Ctrl+I): the active worker, the turn it belongs
@@ -1126,19 +1134,27 @@ class OliBot(App):
 
         pattern = f"{server_name}__*"
         try:
-            manifest = self.agent.profile_manager.allow_mcp_server(profile_name, server_name)
+            manifest = self.agent.profile_manager.allow_mcp_server(
+                profile_name, server_name
+            )
         except Exception as e:
-            logger.warning("Failed to update profile permissions for MCP server '%s': %s", server_name, e)
+            logger.warning(
+                "Failed to update profile permissions for MCP server '%s': %s",
+                server_name,
+                e,
+            )
             return f"\n[red]Failed to update profile permissions: {e}[/red]"
 
         # Refresh in-memory profile data so the enforcer picks up the change now.
         try:
             self.agent.load_profile(profile_name)
         except Exception as e:
-            logger.warning("Failed to reload profile '%s' after permission update: %s", profile_name, e)
-            return (
-                f"\n[yellow]Updated profile manifest on disk, but failed to reload in memory: {e}[/yellow]"
+            logger.warning(
+                "Failed to reload profile '%s' after permission update: %s",
+                profile_name,
+                e,
             )
+            return f"\n[yellow]Updated profile manifest on disk, but failed to reload in memory: {e}[/yellow]"
 
         # If a broader deny still blocks the server, warn the user.
         enforcer = self.agent.permission_enforcer
@@ -1151,9 +1167,7 @@ class OliBot(App):
         allow = manifest.permissions.allow_tools
         if pattern in allow:
             return f"\nAdded [bold]{pattern}[/bold] to [bold]{profile_name}[/bold] profile permissions."
-        return (
-            f"\n[bold]{profile_name}[/bold] profile already allows [bold]{pattern}[/bold]."
-        )
+        return f"\n[bold]{profile_name}[/bold] profile already allows [bold]{pattern}[/bold]."
 
     def _handle_sessions(self, text: str) -> None:
         parts = text.split(maxsplit=2)
@@ -2629,8 +2643,6 @@ class OliBot(App):
         ICON_SUCCESS = "\\[^_^]"
         ICON_ERROR = "\\[x_x]"
         ICON_EMPTY = "\\[-_-]"
-        ICON_THINK = "\\[o.o]"
-        ICON_ESCUP = ">>"
 
         _spinner = {"widget": None, "timer": None, "idx": 0}
 
@@ -2670,6 +2682,7 @@ class OliBot(App):
         think_widget: Collapsible | None = None
         think_inner: Static | None = None
         think_text = ""
+        tool_calls_widget: ToolCallsPanel | None = None
         # Track whether an Error event was already shown for the current
         # tool-loop round so that AgentDone(full_text="") — which is emitted
         # as a history-safety sentinel after every error path — does NOT
@@ -2690,55 +2703,20 @@ class OliBot(App):
                 match event:
                     case ToolCallExecuting(name, parameters):
                         stop_spinner()
-                        if parameters:
-                            params = ", ".join(
-                                f"{k}={v}" for k, v in parameters.items()
-                            )
-                            if len(params) > 100:
-                                params = params[:100] + "…"
-                            base = (
-                                f"[bold]{rich_escape(str(name))}[/bold]"
-                                f"  [dim]· {rich_escape(params)}[/dim]"
-                            )
-                        else:
-                            base = f"[bold]{rich_escape(str(name))}[/bold]"
-                        content = f"[dim]◐[/dim] {base}"
-                        widget = Static(content, classes="message")
-                        widget.plain_text = content
-                        # Only tool widgets keep Rich markup in plain_text;
-                        # user/assistant widgets store literal text. The copy
-                        # paths use this flag to avoid parsing literal user
-                        # text like "[bold]" as markup.
-                        widget._plain_is_markup = True
-                        widget._tool_base = base
-                        widget._tool_start = time.monotonic()
-                        await chat_log.mount(widget)
+                        if tool_calls_widget is None:
+                            tool_calls_widget = ToolCallsPanel()
+                            await chat_log.mount(tool_calls_widget)
+                            chat_log.scroll_end(animate=False)
+                        tool_calls_widget.begin_tool_call(str(name), parameters or {})
                         chat_log.scroll_end(animate=False)
-                        self._last_tool_widget = widget
                     case ToolCallResult(name, result):
                         await start_spinner()
-                        widget = self._last_tool_widget
-                        if widget is not None:
-                            is_error = str(result).lstrip().startswith("Error")
-                            icon = "[red]✗[/red]" if is_error else "[green]✓[/green]"
-                            start = getattr(widget, "_tool_start", None)
-                            elapsed = (
-                                f"  [dim]· {time.monotonic() - start:.1f}s[/dim]"
-                                if start is not None
-                                else ""
+                        if tool_calls_widget is not None:
+                            tool_calls_widget.finish_tool_call(
+                                str(name),
+                                str(result),
+                                debug=(self.config.log_level == "DEBUG"),
                             )
-                            base = getattr(
-                                widget,
-                                "_tool_base",
-                                f"[bold]{rich_escape(str(name))}[/bold]",
-                            )
-                            updated = f"{icon} {base}{elapsed}"
-                            if self.config.log_level == "DEBUG":
-                                result_text = rich_escape(str(result)[:2000])
-                                updated += f"\n  [dim]{result_text}[/dim]"
-                            widget.update(updated)
-                            widget.plain_text = updated
-                        self._last_tool_widget = None
                     case AssistantResponse(content):
                         if self._interrupt_requested == turn_id:
                             break
@@ -2762,6 +2740,7 @@ class OliBot(App):
                         think_widget = None
                         think_inner = None
                         think_text = ""
+                        tool_calls_widget = None
                         _had_error = False
                     case ThinkingChunk(text=thinking_text):
                         stop_spinner()
@@ -2770,7 +2749,7 @@ class OliBot(App):
                             think_widget = Collapsible(
                                 think_inner,
                                 title="💭 Thinking...",
-                                collapsed=False,
+                                collapsed=True,
                                 classes="message",
                             )
                             await chat_log.mount(think_widget)
@@ -2939,17 +2918,12 @@ class OliBot(App):
                         msg_widget.plain_text = full_response
                     except Exception:
                         logger.warning("Failed to mark response as interrupted")
-                if self._last_tool_widget is not None:
+                if tool_calls_widget is not None:
                     try:
-                        base = getattr(
-                            self._last_tool_widget, "_tool_base", "tool call"
-                        )
-                        self._last_tool_widget.update(
-                            f"[yellow]◐[/yellow] {base}  [dim]· interrupted[/dim]"
-                        )
+                        tool_calls_widget.mark_interrupted()
                     except Exception:
-                        logger.warning("Failed to mark tool call as interrupted")
-                    self._last_tool_widget = None
+                        logger.warning("Failed to mark tool calls as interrupted")
+                    tool_calls_widget = None
                 self._interrupt_requested = None
             self._save_session()
             stop_spinner()
@@ -3133,8 +3107,12 @@ class OliBot(App):
             # Merge pre-rejected runs (not dispatched) into the result.
             rejected = [r for r in runs if r not in dispatch_runs]
             if rejected:
-                rej_text = "\n\n".join(f"## {r.agent_name}\n{r.egress_text}" for r in rejected)
-                aggregated = (rej_text + ("\n\n" + aggregated if aggregated else "")).strip()
+                rej_text = "\n\n".join(
+                    f"## {r.agent_name}\n{r.egress_text}" for r in rejected
+                )
+                aggregated = (
+                    rej_text + ("\n\n" + aggregated if aggregated else "")
+                ).strip()
         finally:
             self._sync_sub_agent_tree()
             self._stop_sub_tree_timer()

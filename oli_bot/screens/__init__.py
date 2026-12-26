@@ -18,6 +18,7 @@ from .session_list import SessionListScreen
 from .sub_agent_view import SubAgentViewScreen
 from .taglines import TAGLINES
 from .todo_widget import TodoWidget
+from .tool_calls import ToolCallsPanel
 from .workspace_list import WorkspaceListScreen
 
 __all__ = [
@@ -33,5 +34,6 @@ __all__ = [
     "SubAgentViewScreen",
     "TAGLINES",
     "TodoWidget",
+    "ToolCallsPanel",
     "WorkspaceListScreen",
 ]
