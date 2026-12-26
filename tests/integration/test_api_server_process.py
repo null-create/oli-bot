@@ -56,17 +56,20 @@ def test_server_boots_and_streams_chat_completion(server_env, tmp_path):
     )
 
     port = _free_port()
+    token = "process-test-token"
     env = dict(server_env)
     env.update(
         {
             "OLI_API_HOST": "127.0.0.1",
             "OLI_API_PORT": str(port),
+            "OLI_API_TOKEN": token,
             "OLI_BACKEND": "openai",
             "OLI_OPENAI_BASE_URL": f"{mock.base_url}/v1",
             "OLI_OPENAI_API_KEY": "test-key",
             "OLI_OPENAI_MODEL": "mocked",
         }
     )
+    auth = {"Authorization": f"Bearer {token}"}
 
     proc = subprocess.Popen(
         [sys.executable, "-m", "oli_bot.api"],
@@ -78,12 +81,17 @@ def test_server_boots_and_streams_chat_completion(server_env, tmp_path):
     try:
         assert _wait_healthy(port)["status"] == "ok"
 
+        # Unauthenticated requests are refused, even though the server is up.
+        unauth = httpx.get(f"http://127.0.0.1:{port}/v1/models", timeout=15)
+        assert unauth.status_code == 401
+
         resp = httpx.post(
             f"http://127.0.0.1:{port}/v1/chat/completions",
             json={
                 "model": "mocked",
                 "messages": [{"role": "user", "content": "hi"}],
             },
+            headers=auth,
             timeout=30,
         )
         assert resp.status_code == 200, resp.text
@@ -93,12 +101,16 @@ def test_server_boots_and_streams_chat_completion(server_env, tmp_path):
         )
         assert mock.calls  # the chat completion really went out over the wire
 
-        models = httpx.get(f"http://127.0.0.1:{port}/v1/models", timeout=15)
+        models = httpx.get(
+            f"http://127.0.0.1:{port}/v1/models", headers=auth, timeout=15
+        )
         assert models.status_code == 200
         ids = [m["id"] for m in models.json()["data"]]
         assert any("mocked" in mid for mid in ids), ids
 
-        sessions = httpx.get(f"http://127.0.0.1:{port}/v1/sessions", timeout=15)
+        sessions = httpx.get(
+            f"http://127.0.0.1:{port}/v1/sessions", headers=auth, timeout=15
+        )
         assert sessions.status_code == 200
     finally:
         proc.terminate()

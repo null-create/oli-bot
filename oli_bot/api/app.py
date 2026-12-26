@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
+from .auth import ApiAuthMiddleware, bootstrap_auth_state, install_auth_state
 from .errors import register_exception_handlers
 from .routers import (
     agents,
@@ -41,6 +42,9 @@ def init_state(app: FastAPI) -> None:
     app.state.lock = asyncio.Lock()
     app.state.session_store = ConversationStore()
     app.state.workspace_manager = WorkspaceManager()
+    # Auth + Origin allowlist from the loaded settings (overrides the
+    # env-only bootstrap values set in create_app()).
+    install_auth_state(app, config)
     # Per-session-ID locks for the WebSocket endpoint. Serialize turns
     # against the same session so concurrent connections can't clobber each
     # other's persisted history (last-write-wins race).
@@ -100,4 +104,8 @@ def create_app() -> FastAPI:
         agents.router,
     ):
         app.include_router(router)
+    # Fail-closed auth state from the environment; init_state() replaces it
+    # with the settings-resolved values once the config is loaded.
+    bootstrap_auth_state(app)
+    app.add_middleware(ApiAuthMiddleware)
     return app

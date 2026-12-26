@@ -8,6 +8,7 @@ from typing import Any, Awaitable, Callable, List, Optional
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from ..attachments import attachment_note, save_attachments
+from ..auth import authorize_websocket, ws_subprotocol_for
 from ..convert import _event_to_frame
 from ..harness import (
     _api_confirm,
@@ -162,7 +163,11 @@ async def websocket_chat(websocket: WebSocket) -> None:
     recreated and the client is notified via a ``session_created`` frame.
     Runs are serialized on ``app.state.lock`` like the REST endpoints.
     """
-    await websocket.accept()
+    if not await authorize_websocket(websocket):
+        return
+    # Echo the token-bearing subprotocol when the token rode in on it, as
+    # RFC 6455 requires the server to select one of the offered protocols.
+    await websocket.accept(subprotocol=ws_subprotocol_for(websocket))
     agent = websocket.app.state.agent
     store = getattr(websocket.app.state, "session_store", None)
     lock: Any = websocket.app.state.lock

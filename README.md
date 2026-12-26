@@ -180,7 +180,12 @@ The Compose file runs the OpenAI-compatible API server in a container. The API s
 docker-compose up --build
 ```
 
-The API server listens on `localhost:9734` (the compose file sets it via the repo's `.env`), mounts `./oli_bot/profiles` and `~/.config/oli` to persist state across restarts, and is ready to accept OpenAI-compatible chat completions requests.
+The API server listens on `127.0.0.1:9734` — published loopback-only on the host — mounts
+the config and log volumes to persist state across restarts, and requires a bearer token on
+every route except `GET /health`. Set `OLI_API_TOKEN` (or read the generated
+`~/.config/oli/api_token` inside the container volume) and send
+`Authorization: Bearer <token>`. See [docs/API_SERVER.md](docs/API_SERVER.md#authentication)
+for the full client picture, including the WebSocket subprotocol a browser uses.
 
 ## Roadmap / areas of active exploration
 

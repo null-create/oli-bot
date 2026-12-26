@@ -19,6 +19,7 @@ from oli_bot.mcp_client import MCPClientManager
 from oli_bot.models import TextChunk, ToolCall, ToolCallChunk
 from oli_bot.sessions import ConversationStore, Session
 from oli_bot.tools.manager import BuiltinToolManager
+from tests.api_auth_helpers import install_test_auth
 
 
 class _TextStub:
@@ -102,7 +103,7 @@ def _make_harness(backend) -> Agent:
 class _API:
     def __init__(self, application: FastAPI, store):
         self.application = application
-        self.client = TestClient(application)
+        self.client = TestClient(application, headers=install_test_auth(application))
         self.store = store
 
     def reset(self, backend) -> None:

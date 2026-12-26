@@ -18,6 +18,7 @@ from oli_bot.sessions import (
     is_sensitive_path,
 )
 from oli_bot.tools.manager import BuiltinToolManager
+from tests.api_auth_helpers import install_test_auth
 
 
 class _TextStub:
@@ -55,7 +56,7 @@ def _make_harness(backend, workspace=None) -> Agent:
 class _API:
     def __init__(self, application: FastAPI, tmp_path):
         self.application = application
-        self.client = TestClient(application)
+        self.client = TestClient(application, headers=install_test_auth(application))
         self.tmp_path = tmp_path
 
     def reset(self, backend, workspace=None) -> None:

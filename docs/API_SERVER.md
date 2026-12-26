@@ -20,25 +20,121 @@ oli-server
 ```
 
 On startup it prints a banner with the resolved backend, model, mode, profile,
-and URL. By default it listens on `0.0.0.0:9734`.
+URL, and where the bearer token came from. By default it listens on
+`127.0.0.1:9734` (loopback only).
+
+## Authentication
+
+**Every route except `GET /health` requires a bearer token.** A shell-capable
+agent reachable without one is a remote code execution surface, so the server
+is loopback-only and token-gated by default. If you are upgrading from an
+earlier release, existing clients will start receiving `401`.
+
+### Where the token comes from
+
+1. `OLI_API_TOKEN` in the environment — the way to pin a known token for
+   containers, process managers, or scripts. Pass it by environment, never on
+   a command line, which would leak through `ps`.
+2. `~/.config/oli/api_token` (mode `0600`), read when the env var is unset.
+3. Otherwise a random token is generated on first start and written to that
+   file, so a manually started `oli-server` works without configuration.
+
+The startup banner reports the source (`auth  bearer token from
+~/.config/oli/api_token`), never the token itself, and the token is never
+written to a log.
+
+### HTTP clients
+
+Send `Authorization: Bearer <token>`:
+
+```bash
+curl http://localhost:9734/v1/models -H "Authorization: Bearer $OLI_API_TOKEN"
+```
+
+The OpenAI Python SDK takes it as its `api_key`:
+
+```python
+from openai import OpenAI
+
+client = OpenAI(
+    base_url="http://localhost:9734/v1",
+    api_key=os.environ["OLI_API_TOKEN"],
+)
+```
+
+### WebSocket clients (browsers)
+
+Browsers cannot set request headers on a WebSocket handshake, so the token
+travels in the subprotocol list as `oli.token.<token>`:
+
+```javascript
+const ws = new WebSocket(`ws://localhost:9734/v1/chat`, [`oli.token.${token}`]);
+```
+
+The server echoes that subprotocol back, as RFC 6455 requires. Non-browser
+clients may equally send `Authorization: Bearer <token>` on the handshake.
+
+### Origin validation
+
+Cross-origin requests are refused for both HTTP and WebSocket. A request with
+an `Origin` header that is not allowed receives `403 Origin not allowed`; a
+request with **no** `Origin` at all (curl, the SDK, the TUI) is not a
+cross-site browser request and proceeds to the token check.
+
+Allowed origins are:
+
+- Same-origin loopback on the server's own port
+  (`http://localhost:9734`, `http://127.0.0.1:9734`, `http://[::1]:9734`).
+- Anything listed in `api_server.allowed_origins`
+  (`OLI_API_ALLOWED_ORIGINS`, comma-separated), e.g.
+  `https://ui.example.com`.
+
+Note that listing an origin only makes the `Origin` check pass. The server does
+not send CORS response headers, so a browser page on another origin can open a
+**WebSocket** (handshakes are not subject to CORS) but cannot call the HTTP
+routes with `fetch()` from that page. Serve a browser UI from the same origin as
+the API, or proxy it, if it needs REST access.
+
+### Fail-closed
+
+An unset token never means "no auth": the server refuses every request when
+it has no token configured. Loopback binding, token auth, and the Origin check
+are independent layers — exposing the server with `--host 0.0.0.0` disables
+only the first.
 
 ## Server configuration
 
 The server uses the same `AppConfig` as the TUI (see
 [CONFIGURE.md](CONFIGURE.md)) for backend, model, offline/dry-run, and profile
-settings. Four fields are specific to the server:
+settings. Five fields are specific to the server:
 
-| Setting (env var)                 | Default   | Description                                     |
-| --------------------------------- | --------- | ----------------------------------------------- |
-| `api_host` (`OLI_API_HOST`)       | `0.0.0.0` | Bind address                                    |
-| `api_port` (`OLI_API_PORT`)       | `9734`    | Listen port                                     |
-| `api_profile` (`OLI_API_PROFILE`) | `default` | Profile the API server loads at startup (independent of the TUI's `OLI_DEFAULT_PROFILE`) |
-| `api_mode` (`OLI_API_MODE`)       | `agent`   | Mode: `agent` / `ask` / `chat` / `plan`         |
+| Setting (env var)                         | Default     | Description                                                                  |
+| ----------------------------------------- | ----------- | ---------------------------------------------------------------------------- |
+| `api_host` (`OLI_API_HOST`)               | `127.0.0.1` | Bind address. Loopback by default; `0.0.0.0` exposes it to other machines     |
+| `api_port` (`OLI_API_PORT`)               | `9734`      | Listen port                                                                  |
+| `api_profile` (`OLI_API_PROFILE`)         | `default`   | Profile the API server loads at startup (independent of the TUI's `OLI_DEFAULT_PROFILE`) |
+| `api_mode` (`OLI_API_MODE`)               | `agent`     | Mode: `agent` / `ask` / `chat` / `plan`                                      |
+| `api_allowed_origins` (`OLI_API_ALLOWED_ORIGINS`) | `""` | Comma-separated browser origins allowed to call the API, on top of loopback  |
+
+The token is not a settings field: it lives in `OLI_API_TOKEN` or the
+`api_token` file described above.
+
+`oli-server` also accepts two flags that **override** `settings.json` and the
+env:
+
+```bash
+oli-server --host 0.0.0.0 --port 9000
+```
+
+Flags exist because `settings.json` takes precedence over `OLI_*` env vars;
+when a saved `api_server.host` would silently beat an environment override (for
+example inside a container with a volume-mounted config), only a flag is
+guaranteed to win. `--host 0.0.0.0` logs and prints a warning.
 
 Examples:
 
 ```bash
-OLI_API_HOST=127.0.0.1 OLI_API_PORT=9000 OLI_API_MODE=ask oli-server
+OLI_API_TOKEN=secret OLI_API_PORT=9000 OLI_API_MODE=ask oli-server
 ```
 
 or via the `api_server` section of `~/.config/oli/settings.json`:
@@ -49,7 +145,8 @@ or via the `api_server` section of `~/.config/oli/settings.json`:
     "host": "127.0.0.1",
     "port": 9000,
     "profile": "researcher",
-    "mode": "ask"
+    "mode": "ask",
+    "allowed_origins": "https://ui.example.com"
   }
 }
 ```
@@ -91,7 +188,7 @@ Liveness probe. Returns `{"status": "ok"}`.
 Lists the single active model.
 
 ```bash
-curl http://localhost:9734/v1/models
+curl http://localhost:9734/v1/models -H "Authorization: Bearer $OLI_API_TOKEN"
 ```
 
 ```json
@@ -114,6 +211,7 @@ Non-streaming completion:
 
 ```bash
 curl http://localhost:9734/v1/chat/completions \
+  -H "Authorization: Bearer $OLI_API_TOKEN" \
   -H 'Content-Type: application/json' \
   -d '{
     "model": "gpt-4o",
@@ -201,6 +299,7 @@ Set `"stream": true`. The server returns `text/event-stream` SSE:
 
 ```bash
 curl -N http://localhost:9734/v1/chat/completions \
+  -H "Authorization: Bearer $OLI_API_TOKEN" \
   -H 'Content-Type: application/json' \
   -d '{"stream": true, "messages": [{"role": "user", "content": "hi"}]}'
 ```
@@ -226,7 +325,10 @@ a failed run emits one final SSE frame whose payload is `{"error": {...}}` befor
 ```python
 from openai import OpenAI
 
-client = OpenAI(base_url="http://localhost:9734/v1", api_key="unused")
+client = OpenAI(
+    base_url="http://localhost:9734/v1",
+    api_key=os.environ["OLI_API_TOKEN"],
+)
 
 resp = client.chat.completions.create(
     model="gpt-4o",
@@ -330,11 +432,17 @@ model and the turn activity persisted in session JSON.
 Example client:
 
 ```python
-import asyncio, json
+import asyncio, json, os
 import websockets
 
+TOKEN = os.environ["OLI_API_TOKEN"]
+
 async def main():
-    async with websockets.connect("ws://localhost:9734/v1/chat") as ws:
+    # A non-browser client can use the bearer header on the handshake.
+    async with websockets.connect(
+        "ws://localhost:9734/v1/chat",
+        additional_headers={"Authorization": f"Bearer {TOKEN}"},
+    ) as ws:
         print(await ws.recv())  # {"type": "connected", ...}
         await ws.send(json.dumps({"content": "List the todos"}))
         while True:
@@ -359,6 +467,16 @@ async def main():
 asyncio.run(main())
 ```
 
+A browser cannot set handshake headers, so it passes the token in the
+subprotocol list instead — see [Authentication](#authentication):
+
+```javascript
+const ws = new WebSocket(`ws://localhost:9734/v1/chat`, [`oli.token.${token}`]);
+```
+
+An unauthenticated or bad-Origin handshake is closed with code `1008`
+(`Unauthorized` / `Origin not allowed`) before any frame is sent.
+
 Invalid JSON payloads, non-object payloads, and empty messages are answered with
 `{"type": "error", "data": {"message": "..."}}` and the connection stays open.
 
@@ -376,7 +494,7 @@ reachable here (`session_*`, `workspace_max_workspaces`, `ollama_context_window`
 `api_permission_timeout`, ...):
 
 ```bash
-curl http://localhost:9734/v1/config
+curl http://localhost:9734/v1/config -H "Authorization: Bearer $OLI_API_TOKEN"
 ```
 
 ```json
@@ -397,6 +515,7 @@ persists the result:
 
 ```bash
 curl -X PUT http://localhost:9734/v1/config \
+  -H "Authorization: Bearer $OLI_API_TOKEN" \
   -H 'Content-Type: application/json' \
   -d '{"temperature": 0.2, "max_tool_iterations": 10}'
 ```
@@ -423,7 +542,7 @@ updated list of server configs.
 `GET /v1/mcp` lists the configured servers:
 
 ```bash
-curl http://localhost:9734/v1/mcp
+curl http://localhost:9734/v1/mcp -H "Authorization: Bearer $OLI_API_TOKEN"
 ```
 
 ```json
@@ -447,6 +566,7 @@ return HTTP 422. The request body is the same shape as the list entries above.
 
 ```bash
 curl -X POST http://localhost:9734/v1/mcp \
+  -H "Authorization: Bearer $OLI_API_TOKEN" \
   -H 'Content-Type: application/json' \
   -d '{"name": "filesystem", "command": "/usr/local/bin/mcp-fs"}'
 ```
@@ -462,7 +582,7 @@ the shared agent runs as. Backs the browser UI's profile chip in the status bar
 manifest metadata and an `active` flag that is true for exactly one of them:
 
 ```bash
-curl http://localhost:9734/v1/profiles
+curl http://localhost:9734/v1/profiles -H "Authorization: Bearer $OLI_API_TOKEN"
 ```
 
 ```json
@@ -487,7 +607,8 @@ metadata, so one bad directory doesn't break the menu.
 shape with `active: true`:
 
 ```bash
-curl -X PUT http://localhost:9734/v1/profiles/coder
+curl -X PUT http://localhost:9734/v1/profiles/coder \
+  -H "Authorization: Bearer $OLI_API_TOKEN"
 ```
 
 The swap is serialized on the same process-wide lock as the chat endpoints, so a

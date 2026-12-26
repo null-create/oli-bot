@@ -74,7 +74,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
         "log_file": "logs/backend.ndjson",
     },
     "api_server": {
-        "host": "0.0.0.0",
+        "host": "127.0.0.1",
         "port": 9734,
         "profile": "default",
         "mode": "agent",
@@ -82,6 +82,9 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
         # legacy auto-approve behaviour. REST endpoints always auto-approve.
         "permission_mode": "prompt",
         "permission_timeout": 120.0,
+        # Extra browser origins allowed to call the API, on top of same-origin
+        # loopback requests. Comma-separated, e.g. "https://ui.example.com".
+        "allowed_origins": "",
     },
     "paths": {
         "profiles_dir": "profiles",
@@ -175,6 +178,7 @@ SETTINGS_FLAT_MAP: dict[str, tuple[str, str]] = {
     "api_port": ("api_server", "port"),
     "api_profile": ("api_server", "profile"),
     "api_mode": ("api_server", "mode"),
+    "api_allowed_origins": ("api_server", "allowed_origins"),
     "api_permission_mode": ("api_server", "permission_mode"),
     "api_permission_timeout": ("api_server", "permission_timeout"),
 }
@@ -233,6 +237,7 @@ ENV_TO_SETTINGS: dict[str, str] = {
     "OLI_API_PORT": "api_server.port",
     "OLI_API_PROFILE": "api_server.profile",
     "OLI_API_MODE": "api_server.mode",
+    "OLI_API_ALLOWED_ORIGINS": "api_server.allowed_origins",
     "OLI_API_PERMISSION_MODE": "api_server.permission_mode",
     "OLI_API_PERMISSION_TIMEOUT": "api_server.permission_timeout",
     "OLI_DEFAULT_PROFILE": "session.default_profile",
@@ -460,10 +465,11 @@ class SettingsManager:
             agents_yaml=mp.get("agents_yaml", ""),
             log_level=lg.get("log_level", "INFO"),
             log_file=lg.get("log_file", "logs/backend.ndjson"),
-            api_host=api.get("host", "0.0.0.0"),
+            api_host=api.get("host", "127.0.0.1"),
             api_port=api.get("port", 9734),
             api_profile=api.get("profile", "default"),
             api_mode=api.get("mode", "agent"),
+            api_allowed_origins=api.get("allowed_origins", ""),
             api_permission_mode=api.get("permission_mode", "prompt"),
             api_permission_timeout=api.get("permission_timeout", 120.0),
             default_profile=ss.get("default_profile", "default"),
@@ -538,6 +544,7 @@ class SettingsManager:
         settings["api_server"]["port"] = config.api_port
         settings["api_server"]["profile"] = config.api_profile
         settings["api_server"]["mode"] = config.api_mode
+        settings["api_server"]["allowed_origins"] = config.api_allowed_origins
         settings["api_server"]["permission_mode"] = config.api_permission_mode
         settings["api_server"]["permission_timeout"] = config.api_permission_timeout
         settings["session"]["default_profile"] = config.default_profile

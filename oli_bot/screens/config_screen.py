@@ -71,6 +71,7 @@ CONFIG_FIELDS: dict[str, str] = {
     "api_port": "#cfg-api-port",
     "api_profile": "#cfg-api-profile",
     "api_mode": "#cfg-api-mode",
+    "api_allowed_origins": "#cfg-api-allowed-origins",
     "api_permission_mode": "#cfg-api-permission-mode",
     "api_permission_timeout": "#cfg-api-permission-timeout",
     "egress_trusted_hosts": "#cfg-egress-trusted-hosts",
@@ -543,10 +544,10 @@ class ConfigScreen(ModalScreen[dict | None]):
                 api = s.get("api_server", {})
                 yield Label("API Server", classes="section-title")
                 yield Input(
-                    placeholder=f"Host ({api.get('host', '0.0.0.0')})",
+                    placeholder=f"Host ({api.get('host', '127.0.0.1')})",
                     id="cfg-api-host",
                     classes="config-input",
-                    value=api.get("host", "0.0.0.0"),
+                    value=api.get("host", "127.0.0.1"),
                 )
                 yield Input(
                     placeholder=f"Port ({api.get('port', 9734)})",
@@ -565,6 +566,16 @@ class ConfigScreen(ModalScreen[dict | None]):
                     id="cfg-api-mode",
                     classes="config-input",
                     value=api.get("mode", "agent"),
+                )
+                yield Label(
+                    "Allowed browser origins (comma-separated, optional)",
+                    classes="config-label",
+                )
+                yield Input(
+                    placeholder="Allowed browser origins (blank = loopback only)",
+                    id="cfg-api-allowed-origins",
+                    classes="config-input",
+                    value=api.get("allowed_origins", ""),
                 )
                 yield Label(
                     "Permission prompt mode (prompt or auto)", classes="config-label"
@@ -774,6 +785,7 @@ class ConfigScreen(ModalScreen[dict | None]):
                 "port": self._int("#cfg-api-port", 9734),
                 "profile": self._val("#cfg-api-profile"),
                 "mode": self._val("#cfg-api-mode"),
+                "allowed_origins": self._val("#cfg-api-allowed-origins"),
                 "permission_mode": self._val("#cfg-api-permission-mode"),
                 "permission_timeout": self._float("#cfg-api-permission-timeout", 120.0),
             },
