@@ -88,7 +88,7 @@ oli --profile researcher
 | `writer`     |   ✅   |   ✅   |  ✅  | Docs, READMEs, changelogs, prose             |
 | `planner`    |   ✅   |   ✅   |  ✅  | Roadmaps, task decomposition, saved plans    |
 | `researcher` |   ❌   |   ✅   |  ✅  | Web research with structured JSON output     |
-| `analyst`    |   ❌   |   ✅   |  ✅* | Cross-source claim extraction and analysis   |
+| `analyst`    |   ❌   |   ✅   | ✅\* | Cross-source claim extraction and analysis   |
 
 Capabilities above reflect the current `profile.json` allow lists; “Web” means at least one network tool, not every network tool. The analyst can use `fetch` but its manifest denies `websearch` and the other search tools. The planner's prompt says not to modify project files, but its current manifest permits write/edit and shell access—review and tighten that manifest before using it for untrusted work.
 
@@ -115,28 +115,28 @@ can pick up where you left off.
 
 ### In-app commands
 
-| Command                                                  | Description                                                                              |
-| -------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `/help`                                                  | Show help                                                                                |
-| `/models [name]`                                         | Pick or switch to a model                                                                |
-| `/model large\|small`                                    | Switch between configured large/small model tiers                                        |
-| `/model add\|remove\|list`                               | Manage friendly model registrations                                                       |
-| `/model set-large\|set-small <name>`                     | Set per-server large/small model and switch                                              |
-| `/config`                                                | Open the configuration screen                                                            |
-| `/context`                                               | Show current server, model, profile                                                      |
-| `/servers add\|list\|remove\|default\|switch`            | Manage upstream endpoints; use `/servers <name> use-model <model>` to set a default model |
-| `/mcp add\|list\|edit\|remove`                           | Manage MCP servers                                                                       |
-| `/mode [ask\|agent\|chat\|plan]`                         | Switch mode (ask=read-only, agent=all tools, chat=no tools, plan=research + save a plan) |
-| `/profile list\|load\|create`                            | Manage agent profiles                                                                    |
-| `/sessions new\|list\|switch\|delete\|rename\|purge`     | Manage conversation sessions                                                             |
-| `/workspace list\|set\|unset`                            | Manage workspace directory                                                               |
-| `/offline`                                               | Toggle offline mode                                                                      |
-| `/dry-run`                                               | Toggle dry-run mode                                                                      |
-| `/voice`                                                 | Toggle voice mode (mic → STT → LLM → TTS)                                                |
-| `/clear`                                                 | Clear the conversation                                                                   |
-| `/home`                                                  | Return to the home screen                                                                |
-| `Ctrl+Q` / `Ctrl+L` / `Ctrl+C`                           | Quit / Clear / Copy last message                                                         |
-| `Ctrl+I`                                                 | Interrupt the current response; the prompt is restored to the input box                  |
+| Command                                              | Description                                                                               |
+| ---------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `/help`                                              | Show help                                                                                 |
+| `/models [name]`                                     | Pick or switch to a model                                                                 |
+| `/model large\|small`                                | Switch between configured large/small model tiers                                         |
+| `/model add\|remove\|list`                           | Manage friendly model registrations                                                       |
+| `/model set-large\|set-small <name>`                 | Set per-server large/small model and switch                                               |
+| `/config`                                            | Open the configuration screen                                                             |
+| `/context`                                           | Show current server, model, profile                                                       |
+| `/servers add\|list\|remove\|default\|switch`        | Manage upstream endpoints; use `/servers <name> use-model <model>` to set a default model |
+| `/mcp add\|list\|edit\|remove`                       | Manage MCP servers                                                                        |
+| `/mode [ask\|agent\|chat\|plan]`                     | Switch mode (ask=read-only, agent=all tools, chat=no tools, plan=research + save a plan)  |
+| `/profile list\|load\|create`                        | Manage agent profiles                                                                     |
+| `/sessions new\|list\|switch\|delete\|rename\|purge` | Manage conversation sessions                                                              |
+| `/workspace list\|set\|unset`                        | Manage workspace directory                                                                |
+| `/offline`                                           | Toggle offline mode                                                                       |
+| `/dry-run`                                           | Toggle dry-run mode                                                                       |
+| `/voice`                                             | Toggle voice mode (mic → STT → LLM → TTS)                                                 |
+| `/clear`                                             | Clear the conversation                                                                    |
+| `/home`                                              | Return to the home screen                                                                 |
+| `Ctrl+Q` / `Ctrl+L` / `Ctrl+C`                       | Quit / Clear / Copy last message                                                          |
+| `Ctrl+I`                                             | Interrupt the current response; the prompt is restored to the input box                   |
 
 ## Interrupting a response
 
@@ -213,12 +213,12 @@ demultiplexing, in-process API `TestClient` routes) and **integration** under
 port, including real Textual TUI + private-server streaming, resume/session
 switching, and interruption):
 
-| tier | wire                      | real HTTP/SSE | real MCP server                                          | real subprocess                                                     |
-| ---- | ------------------------- | ------------- | -------------------------------------------------------- | ------------------------------------------------------------------- |
-| 1    | mock wire (openai/ollama) | yes           | –                                                        | –                                                                   |
+| tier | wire                      | real HTTP/SSE | real MCP server                                     | real subprocess                                                     |
+| ---- | ------------------------- | ------------- | --------------------------------------------------- | ------------------------------------------------------------------- |
+| 1    | mock wire (openai/ollama) | yes           | –                                                   | –                                                                   |
 | 2    | mock wire                 | yes           | stdio + streamable-HTTP (real `mcp` SDK subprocess) | –                                                                   |
-| 3    | mock wire                 | yes           | yes                                                      | real `run_command`/`git`/file handlers over real tools              |
-| 4    | mock wire                 | yes           | yes                                                      | real `oli-server` process (`python -m oli_bot.api`) boots + streams |
+| 3    | mock wire                 | yes           | yes                                                 | real `run_command`/`git`/file handlers over real tools              |
+| 4    | mock wire                 | yes           | yes                                                 | real `oli-server` process (`python -m oli_bot.api`) boots + streams |
 
 Run the fast tier first with `pytest tests/unit`, then the full gate with
 `pytest tests/unit tests/integration`. All tiers scrub stray `OLI_*`/SDK env
@@ -229,4 +229,4 @@ subprocess tier) so every run is hermetic; integration cases that need the
 
 ## License
 
-This project is licensed under the GNU General Public License v3.0 or later. See [LICENSE](LICENSE) for details.
+This project is licensed under the GNU General Public License v3.0 or later. See [LICENSE](/LICENCE) for details.
