@@ -1,4 +1,4 @@
-"""Unit coverage for the phase 3 typed client and private server."""
+"""Unit tests for the typed client, CLI overrides, and private server lifecycle."""
 
 from __future__ import annotations
 

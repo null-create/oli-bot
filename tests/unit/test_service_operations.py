@@ -1,4 +1,4 @@
-"""TUI-independent command operations and API coverage for migration phase 2."""
+"""Tests for UI-independent service operations and their management routes."""
 
 from __future__ import annotations
 
@@ -648,28 +648,6 @@ def test_bound_clear_reloads_session_inside_turn_lock(tmp_path):
     assert cleared_histories == [["latest"]]
 
 
-@pytest.mark.asyncio
-async def test_turn_runner_fallback_lock_is_per_agent():
-    from oli_bot.service.turns import TurnRunner
-
-    class MinimalAgent:
-        mode = "chat"
-        backend = SimpleNamespace(model="model")
-        mcp_manager = SimpleNamespace(pending_todos=[])
-        generating = False
-
-        async def process(self, messages, tools=None, confirm_callback=None):
-            yield TextChunk("done")
-
-    first = MinimalAgent()
-    second = MinimalAgent()
-    for agent in (first, second):
-        turn = TurnRunner(agent, [], config=AppConfig(_env_file=None))
-        async for _ in turn.stream():
-            pass
-    assert first._turn_lock is not second._turn_lock
-
-
 def test_session_profile_workspace_and_mcp_routes(tmp_path):
     app, client, operations = _api(tmp_path)
     created = client.post("/v1/sessions").json()
@@ -841,39 +819,6 @@ def test_websocket_indefinite_permission_interrupt_denies(tmp_path):
                 break
     assert any(frame["type"] == "interrupted" for frame in frames)
     assert not (tmp_path / "x").exists()
-
-
-@pytest.mark.asyncio
-async def test_question_context_is_inherited_by_child_tasks_and_reset():
-    from oli_bot.service.dispatch import get_active_question
-    from oli_bot.service.turns import TurnRunner
-
-    messages = [Message(role="user", content="hello")]
-
-    class ChildAgent:
-        mode = "chat"
-        backend = SimpleNamespace(model="child")
-        mcp_manager = SimpleNamespace(pending_todos=[])
-        generating = False
-
-        async def process(self, messages, tools=None, confirm_callback=None):
-            async def child():
-                return get_active_question()
-
-            callback = await asyncio.create_task(child())
-            assert callback is not None
-            assert await callback([{"question": "child?"}]) == "answer"
-            yield TextChunk("done")
-
-    child_agent = ChildAgent()
-    turn = TurnRunner(child_agent, messages, config=AppConfig(_env_file=None))
-    events = []
-    async for event in turn.stream(
-        question_callback=lambda questions: asyncio.sleep(0, result="answer")
-    ):
-        events.append(event)
-    assert events
-    assert get_active_question() is None
 
 
 def test_every_non_excluded_command_has_a_server_operation():

@@ -1,4 +1,4 @@
-"""Phase 0: the API server enforces a bearer token and refuses bad origins.
+"""The API server enforces a bearer token and refuses bad origins.
 
 Covers the guarantees the hardening pass is supposed to provide:
 

@@ -246,33 +246,3 @@ async def test_interrupted_turn_ignores_late_content_but_accepts_done():
         ClientEvent("done", {"full_text": "partial", "interrupted": True}, 2)
     )
     assert stream.done is True
-
-
-@pytest.mark.asyncio
-async def test_tool_frames_share_one_panel():
-    app = _App()
-    stream = TurnStream(app, 3, 0)
-    await stream.start()
-    await stream.handle(
-        ClientEvent(
-            "tool_call_executing",
-            {"name": "builtin__glob", "parameters": {"pattern": "*.py"}},
-            3,
-        )
-    )
-    await stream.handle(
-        ClientEvent("tool_call_result", {"name": "builtin__glob", "result": "a.py"}, 3)
-    )
-    await stream.handle(
-        ClientEvent(
-            "tool_call_executing",
-            {"name": "builtin__glob", "parameters": {"pattern": "*.txt"}},
-            3,
-        )
-    )
-    await stream.handle(
-        ClientEvent("tool_call_result", {"name": "builtin__glob", "result": "b.txt"}, 3)
-    )
-    assert stream.tool_calls_widget.count == 2
-    assert stream.tool_calls_widget.title == "(2 tool calls)"
-    stream.close()

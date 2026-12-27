@@ -1,4 +1,4 @@
-"""Characterization tests for the phase 1 shared agent service."""
+"""Tests for shared turn execution, history, persistence, and dispatch context."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from oli_bot.config import AppConfig
 from oli_bot.models import Done, Message, StreamChunk, Usage, UsageEvent
 from oli_bot.models import HostConfig
 from oli_bot.service.dispatch import (
+    get_active_question,
     make_dispatch_handler,
     set_active_confirm,
     reset_active_confirm,
@@ -341,6 +342,56 @@ async def test_dispatch_uses_the_active_turn_permission_callback():
         assert decision == "deny"
     finally:
         reset_active_confirm(token)
+
+
+@pytest.mark.asyncio
+async def test_turn_runner_fallback_lock_is_per_agent():
+    class MinimalAgent:
+        mode = "chat"
+        backend = SimpleNamespace(model="model")
+        mcp_manager = SimpleNamespace(pending_todos=[])
+        generating = False
+
+        async def process(self, messages, tools=None, confirm_callback=None):
+            yield StreamChunk("done")
+
+    first = MinimalAgent()
+    second = MinimalAgent()
+    for agent in (first, second):
+        turn = TurnRunner(agent, [], config=AppConfig(_env_file=None))
+        async for _ in turn.stream():
+            pass
+    assert first._turn_lock is not second._turn_lock
+
+
+@pytest.mark.asyncio
+async def test_question_context_is_inherited_by_child_tasks_and_reset():
+    messages = [Message(role="user", content="hello")]
+
+    class ChildAgent:
+        mode = "chat"
+        backend = SimpleNamespace(model="child")
+        mcp_manager = SimpleNamespace(pending_todos=[])
+        generating = False
+
+        async def process(self, messages, tools=None, confirm_callback=None):
+            async def child():
+                return get_active_question()
+
+            callback = await asyncio.create_task(child())
+            assert callback is not None
+            assert await callback([{"question": "child?"}]) == "answer"
+            yield StreamChunk("done")
+
+    child_agent = ChildAgent()
+    turn = TurnRunner(child_agent, messages, config=AppConfig(_env_file=None))
+    events = []
+    async for event in turn.stream(
+        question_callback=lambda questions: asyncio.sleep(0, result="answer")
+    ):
+        events.append(event)
+    assert events
+    assert get_active_question() is None
 
 
 def test_service_and_api_imports_do_not_load_tui_libraries():
