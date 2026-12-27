@@ -14,9 +14,12 @@ from ..models import AssistantResponse, Done, Message, StreamChunk, UsageEvent
 from ..sessions import ConversationStore, _message_from_dict
 from .dispatch import (
     get_active_confirm,
+    get_active_question,
     reset_active_confirm,
+    reset_active_question,
     reset_active_session,
     set_active_confirm,
+    set_active_question,
     set_active_session,
 )
 
@@ -292,23 +295,30 @@ class TurnRunner:
     async def stream(
         self,
         confirm_callback: Callable[[str], Any] | None = None,
+        question_callback: Callable[[List[dict]], Any] | None = None,
         *,
         lock: asyncio.Lock | None = None,
     ) -> AsyncIterator[Any]:
         """Yield agent events while holding the optional process-wide lock."""
         confirm = confirm_callback or get_active_confirm()
+        question = question_callback or get_active_question()
         turn_start = len(self.messages)
         token = None
         session_token = None
+        question_token = None
         agen = None
         cancelled = False
         interrupt_requested = False
         try:
             if lock is None:
-                lock = asyncio.Lock()
+                lock = getattr(self.agent, "_turn_lock", None)
+                if lock is None:
+                    lock = asyncio.Lock()
+                    self.agent._turn_lock = lock
             async with lock:
                 token = set_active_confirm(confirm)
                 session_token = set_active_session(self.session_id)
+                question_token = set_active_question(question)
                 try:
                     tools = await resolve_tools(self.agent, self.mcp_manager)
                 except Exception as exc:
@@ -354,6 +364,8 @@ class TurnRunner:
                 reset_active_session(session_token)
             if token is not None:
                 reset_active_confirm(token)
+            if question_token is not None:
+                reset_active_question(question_token)
             try:
                 interrupted = cancelled or interrupt_requested
                 if self.interrupt_check is not None and self.interrupt_check():
@@ -376,8 +388,9 @@ class TurnRunner:
         confirm_callback: Callable[[str], Any] | None = None,
         on_event: Callable[[Any], Any] | None = None,
         *,
+        question_callback: Callable[[List[dict]], Any] | None = None,
         lock: asyncio.Lock | None = None,
     ) -> None:
         """Convenience collector for non-UI callers and characterization tests."""
-        async for event in self.stream(confirm_callback, lock=lock):
+        async for event in self.stream(confirm_callback, question_callback, lock=lock):
             await _call_callback(on_event, event)

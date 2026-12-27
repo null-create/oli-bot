@@ -283,19 +283,21 @@ def _deep_get(d: dict, path: str) -> Any:
 
 
 def _deep_merge(base: dict, overlay: dict) -> dict:
-    """Deep-merge overlay into base (overlay wins)."""
+    """Deep-merge without sharing mutable values between settings objects."""
+    import copy
+
     result = {}
     for key in base:
         if key in overlay:
             if isinstance(base[key], dict) and isinstance(overlay[key], dict):
                 result[key] = _deep_merge(base[key], overlay[key])
             else:
-                result[key] = overlay[key]
+                result[key] = copy.deepcopy(overlay[key])
         else:
-            result[key] = base[key]
+            result[key] = copy.deepcopy(base[key])
     for key in overlay:
         if key not in result:
-            result[key] = overlay[key]
+            result[key] = copy.deepcopy(overlay[key])
     return result
 
 

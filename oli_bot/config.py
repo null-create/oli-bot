@@ -169,7 +169,7 @@ class AppConfig(BaseSettings):
     # WebSocket permission policy: "prompt" asks connected UIs, "auto" keeps
     # the legacy auto-approve behaviour. REST endpoints always auto-approve.
     api_permission_mode: str = Field(default="prompt")
-    # Seconds to wait for a WebSocket permission reply before denying.
+    # Seconds to wait for a WebSocket permission reply before denying; 0 waits indefinitely.
     api_permission_timeout: float = Field(default=120.0)
 
     # Default profile loaded on TUI startup (overridden by --profile CLI flag)

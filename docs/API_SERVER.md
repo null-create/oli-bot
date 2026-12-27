@@ -177,7 +177,10 @@ with the same `OLI_*` env vars / `settings.json` the TUI uses.
   it prompts the client by default (`permission_request` → `permission_response`)
   and denies on timeout. Offline mode and dry-run gating from `AppConfig` still
   apply unchanged on both surfaces. Set `OLI_API_PERMISSION_MODE=auto` to restore
-  auto-approval for WebSocket clients too.
+  auto-approval for WebSocket clients too. A permission timeout of `0` waits
+  indefinitely; interrupt and disconnect still cancel and deny the pending call.
+  The `builtin__question` tool uses the same connection's `question_request` /
+  `question_response` channel in both permission modes.
 
 ## Endpoints
 
@@ -382,6 +385,7 @@ inbound message:
 | `cleared`             | `{}` — history reset (reply to `action: clear`)                |
 | `permission_request`  | `{"id", "description", "options", "default", "timeout"}` — reply required |
 | `permission_timeout`  | `{"id"}` — the prompt timed out and resolved to deny           |
+| `question_request`    | `{"id", "questions"}` — reply required for `builtin__question` |
 | `sub_agent_started`   | `{"task_id", "agent_name", "pool_name", "task", "data_sensitivity", "egress"}` |
 | `sub_agent_progress`  | `{"task_id", "agent_name", "activity", "status"}`              |
 | `sub_agent_completed` | `{"task_id", "agent_name", "status", "full_text", "todos", "data_sensitivity", "egress", "egress_withheld", "redactions"}` |
@@ -416,7 +420,41 @@ server process, and `deny` (the timeout default) returns a permission error to
 the model. An unknown/expired `id` or an invalid decision produces an `error`
 frame. Set `OLI_API_PERMISSION_MODE=auto` to skip prompts entirely. The pending
 prompt holds the process-wide agent lock, so all other turns queue until the
-client answers or the timeout elapses.
+client answers or the timeout elapses. Set `api_server.permission_timeout` to
+`0` (or `OLI_API_PERMISSION_TIMEOUT=0`) to wait indefinitely; the request frame
+then contains `"timeout": null`. Interrupt and disconnect still cancel and deny
+the pending request.
+
+#### Questions
+
+When the model calls `builtin__question`, the server sends:
+
+```json
+{
+  "type": "question_request",
+  "data": {
+    "id": "question-…",
+    "questions": [
+      {
+        "question": "Which environment?",
+        "options": ["Staging", "Production"],
+        "recommended": "Production"
+      }
+    ]
+  }
+}
+```
+
+Reply with a string answer, an object/array of per-question answers, or `null`
+to decline:
+
+```json
+{"action": "question_response", "id": "question-…", "answers": {"Which environment?": "Production"}}
+```
+
+Question prompts are available in both `prompt` and `auto` permission modes.
+They have no timeout; interrupt or disconnect cancels the pending question and
+returns a declined/error tool result to the model.
 
 Sub-agent activity is relayed live while a `dispatch` tool call is in flight:
 frames carry the same shape as above (`text_chunk`, `tool_call_executing`,
@@ -484,6 +522,41 @@ An unauthenticated or bad-Origin handshake is closed with code `1008`
 Invalid JSON payloads, non-object payloads, and empty messages are answered with
 `{"type": "error", "data": {"message": "..."}}` and the connection stays open.
 
+### Command and runtime operations
+
+The management API exposes the TUI's shared command operations without importing
+the TUI. All mutations acquire the same process-wide lock as an active turn.
+Operations that change global agent/runtime state reject a `session_id` query
+parameter with HTTP 400 instead of silently applying to the wrong conversation.
+
+| Method and path | Operation |
+| --- | --- |
+| `GET /v1/status` | Backend, server, model/tier, mode, profile/version, workspace, offline/dry-run, and token context |
+| `PUT /v1/mode` | Set `agent`, `ask`, `plan`, or `chat` mode after sanitizing tool history |
+| `GET /v1/model/available` | List models from the active backend, applying configured filters |
+| `PUT /v1/model` | Select the active model (`{"model": "..."}`) |
+| `PUT /v1/model/tier` | Select the `large` or `small` tier |
+| `PUT /v1/model/tier/{tier}` | Set and select a tier's model |
+| `GET/POST /v1/model/registry` | List or add a friendly model registration |
+| `DELETE /v1/model/registry/{name}` | Remove a model registration |
+| `GET/POST /v1/servers` | List or validate/add an upstream server |
+| `DELETE /v1/servers/{name}` | Remove an upstream server |
+| `PUT /v1/servers/{name}/switch` | Save the current session and switch server namespace |
+| `PUT /v1/servers/{name}/default` | Select the default server |
+| `PUT /v1/servers/{name}/model` | Set a server's default model |
+| `PUT /v1/offline`, `PUT /v1/dry-run` | Set (`{"enabled": bool}`) or toggle runtime gates |
+| `GET /v1/offline/verify` | Report outbound web/MCP configuration warnings |
+| `POST /v1/profiles` | Generate and save a profile with the active model |
+| `POST /v1/sessions/resume-last` | Resume the newest session in the active server namespace |
+| `POST /v1/sessions/purge` | Purge all sessions, or one server's sessions with `{"server": "..."}` |
+| `PUT /v1/sessions/{id}/switch` | Switch the shared command facade to a saved session |
+
+`GET /v1/status` and `POST /v1/sessions/clear` also accept
+`?session_id=<full-id>` to inspect or clear a specific persisted conversation.
+Session path IDs remain full IDs; the shared operation layer additionally
+supports unique prefixes for TUI-style command use. Deleting the active session
+creates a fresh session without recreating the deleted file.
+
 ### `GET/PUT /v1/config`
 
 Management endpoints backing the browser UI's settings view. They read and write
@@ -527,14 +600,15 @@ curl -X PUT http://localhost:9734/v1/config \
 On validation failure it returns HTTP 422 with `{"error": {"message":
 "Invalid config: ..."}}`.
 
-Most keys here require a restart: the write updates `settings.json` and the
-in-memory `AppConfig`, but the running agent is **not** rebuilt, so values baked
-into it at startup (backend selection, model, MCP wiring) keep their old values
-until the process restarts.
+On the full server, the write is serialized with active turns and rebuilds the
+running backend and tool/MCP configuration through `ServiceRuntime.reconfigure()`;
+changes therefore take effect without a restart. `GET` reports effective runtime
+values, including active server/model-tier overrides, while preserving unrelated
+and unknown settings during a partial update.
 
-The one exception is `api_profile`, which this endpoint only *persists*. To
-actually switch the live agent's profile use `PUT /v1/profiles/{name}` below,
-which takes effect on the next turn without a restart.
+`api_profile` is the exception: this endpoint only *persists* it. To actually
+switch the live agent's profile use `PUT /v1/profiles/{name}` below. Config
+updates are process-wide and reject a `session_id` query binding.
 
 ### `GET/POST /v1/mcp` and `PUT/DELETE /v1/mcp/{name}`
 
@@ -625,10 +699,11 @@ unknown name returns HTTP 404 with the usual `{"error": {"message": ...}}` body
 and leaves the active profile untouched.
 
 Note the agent is a process-global singleton, so a switch applies to **every**
-connected client, not just the one that requested it. Switching also leaves any
-in-flight conversation history intact; clients that want a clean slate under
-the new persona should follow up with `{"action": "clear"}` on `/v1/chat`, which
-is what the TUI's `/profile load` does.
+connected client, not just the one that requested it. The shared command facade
+saves the old history and clears its current messages, matching the TUI's
+`/profile load`; this does not rewrite other clients' independent WebSocket
+histories. Use `{"action": "clear"}` on `/v1/chat` when a particular connection
+also needs a clean slate.
 
 ## Behavior notes
 

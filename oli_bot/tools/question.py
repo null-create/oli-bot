@@ -176,7 +176,10 @@ async def _question_handler(
             "include a non-empty 'question' string."
         )
 
-    callback = getattr(manager, "_question_callback", None)
+    # Imported lazily to avoid a tools -> service -> agent import cycle.
+    from ..service.dispatch import get_active_question
+
+    callback = get_active_question() or getattr(manager, "_question_callback", None)
     if callback is None:
         return (
             "Error: the 'question' tool requires an interactive user, but no "

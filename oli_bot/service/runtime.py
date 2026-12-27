@@ -108,6 +108,8 @@ class ServiceRuntime:
         self.agent.set_mode(mode)
         self.agent._session = self.session
         self.permission_lock = asyncio.Lock()
+        self.turn_lock = asyncio.Lock()
+        self.agent._turn_lock = self.turn_lock
         self.agent_pool: AgentPool | None = None
         self.agent_pool_empty = False
         self.dispatch_on_runs = None
@@ -194,6 +196,8 @@ class ServiceRuntime:
         self._builtin_tools._config = config
         self.mcp_manager._offline_mode = config.offline_mode
         self.mcp_manager.use_oauth = config.use_oauth
+        if hasattr(self.mcp_manager, "_gate"):
+            self.mcp_manager._gate._config = config
         self.rebuild_backend()
 
     def rebuild_backend(self) -> None:

@@ -28,6 +28,9 @@ _ACTIVE_CONFIRM: ContextVar[Optional[Callable[[str], Any]]] = ContextVar(
     "oli_active_confirm", default=None
 )
 _ACTIVE_SESSION: ContextVar[str] = ContextVar("oli_active_session", default="")
+_ACTIVE_QUESTION: ContextVar[Optional[Callable[[List[dict]], Any]]] = ContextVar(
+    "oli_active_question", default=None
+)
 
 
 def set_active_confirm(callback: Optional[Callable[[str], Any]]) -> Token:
@@ -52,6 +55,20 @@ def reset_active_session(token: Token) -> None:
 
 def get_active_session() -> str:
     return _ACTIVE_SESSION.get() or ""
+
+
+def set_active_question(
+    callback: Optional[Callable[[List[dict]], Any]],
+) -> Token:
+    return _ACTIVE_QUESTION.set(callback)
+
+
+def reset_active_question(token: Token) -> None:
+    _ACTIVE_QUESTION.reset(token)
+
+
+def get_active_question() -> Optional[Callable[[List[dict]], Any]]:
+    return _ACTIVE_QUESTION.get()
 
 
 def wire_todo_relay(agent: Agent) -> None:

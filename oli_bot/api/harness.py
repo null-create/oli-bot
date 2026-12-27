@@ -8,11 +8,14 @@ from ..config import AppConfig
 from ..service.dispatch import (
     auto_confirm as _api_confirm,
     get_active_confirm,
+    get_active_question,
     get_active_session,
     make_dispatch_handler,
     reset_active_confirm,
+    reset_active_question,
     reset_active_session,
     set_active_confirm,
+    set_active_question,
     set_active_session,
     wire_todo_relay as _wire_todo_relay,
 )
@@ -52,10 +55,13 @@ __all__ = [
     "_wire_todo_relay",
     "build_runtime",
     "get_active_confirm",
+    "get_active_question",
     "get_active_session",
     "make_dispatch_handler",
     "reset_active_confirm",
+    "reset_active_question",
     "reset_active_session",
     "set_active_confirm",
+    "set_active_question",
     "set_active_session",
 ]

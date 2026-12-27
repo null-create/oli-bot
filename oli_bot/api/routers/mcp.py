@@ -6,19 +6,18 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException
 
 from ...agent import Agent
-from ..deps import get_agent
 from ...models import MCPServerConfig
+from ...service.operations import ServiceOperations
+from ..deps import get_operations, reject_process_wide_session_binding
 
 router = APIRouter(prefix="/v1/mcp", tags=["mcp"])
 
 
 def _mcp_list(agent: Agent) -> List[Dict[str, Any]]:
-    """Snapshot the current MCP server configs as a JSON-safe list."""
     return [dataclasses.asdict(cfg) for cfg in agent.mcp_manager.list_servers()]
 
 
 def _validate_mcp_config(cfg: MCPServerConfig) -> Optional[str]:
-    """Return an error message for an invalid MCP server config, else None."""
     if not cfg.name or not cfg.name.strip():
         return "Server name is required"
     if cfg.transport not in ("stdio", "http"):
@@ -33,69 +32,49 @@ def _validate_mcp_config(cfg: MCPServerConfig) -> Optional[str]:
 
 @router.get("")
 async def list_mcp_servers(
-    agent: Agent = Depends(get_agent),
+    operations: ServiceOperations = Depends(get_operations),
 ) -> List[Dict[str, Any]]:
-    """Return the configured MCP servers (from mcp_servers.json)."""
-    return _mcp_list(agent)
+    return operations.list_mcp()
 
 
 @router.post("")
 async def add_mcp_server(
     cfg: MCPServerConfig,
-    agent: Agent = Depends(get_agent),
+    _: None = Depends(reject_process_wide_session_binding),
+    operations: ServiceOperations = Depends(get_operations),
 ) -> Any:
-    """Register a new MCP server and persist it to disk."""
     error = _validate_mcp_config(cfg)
     if error:
         raise HTTPException(status_code=422, detail=error)
     try:
-        agent.mcp_manager.add_server(
-            name=cfg.name,
-            command=cfg.command,
-            args=cfg.args,
-            env=cfg.env,
-            transport=cfg.transport,
-            url=cfg.url,
-            api_token=cfg.api_token,
-        )
-    except ValueError as e:
-        raise HTTPException(status_code=409, detail=str(e))
-    return _mcp_list(agent)
+        return await operations.mutate(lambda: operations.add_mcp(cfg))
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @router.put("/{name}")
 async def update_mcp_server(
     name: str,
     cfg: MCPServerConfig,
-    agent: Agent = Depends(get_agent),
+    _: None = Depends(reject_process_wide_session_binding),
+    operations: ServiceOperations = Depends(get_operations),
 ) -> Any:
-    """Update an existing MCP server (matches by path name) and persist."""
     error = _validate_mcp_config(cfg)
     if error:
         raise HTTPException(status_code=422, detail=error)
     try:
-        agent.mcp_manager.update_server(
-            name=name,
-            command=cfg.command,
-            args=cfg.args,
-            env=cfg.env,
-            transport=cfg.transport,
-            url=cfg.url,
-            api_token=cfg.api_token,
-        )
-    except ValueError as e:
-        raise HTTPException(status_code=404, detail=str(e))
-    return _mcp_list(agent)
+        return await operations.mutate(lambda: operations.update_mcp(name, cfg))
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @router.delete("/{name}")
 async def remove_mcp_server(
     name: str,
-    agent: Agent = Depends(get_agent),
+    _: None = Depends(reject_process_wide_session_binding),
+    operations: ServiceOperations = Depends(get_operations),
 ) -> Any:
-    """Remove a configured MCP server and persist to disk."""
     try:
-        agent.mcp_manager.remove_server(name)
-    except ValueError as e:
-        raise HTTPException(status_code=404, detail=str(e))
-    return _mcp_list(agent)
+        return await operations.mutate(lambda: operations.remove_mcp(name))
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc

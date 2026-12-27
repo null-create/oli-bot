@@ -12,7 +12,7 @@ from ..attachments import attachment_note, save_attachments
 from ..auth import authorize_websocket, ws_subprotocol_for
 from ..convert import _event_to_frame
 from ..harness import _api_confirm
-from ..permissions import PermissionBroker
+from ..permissions import PermissionBroker, QuestionBroker
 from ...models import Message
 from ..deps import get_ws_session_server
 from ..session_service import (
@@ -41,6 +41,8 @@ async def _run_turn(
     confirm_callback: Callable[[str], Any],
     send: Callable[[dict], Awaitable[None]],
     server_name: str = "default",
+    *,
+    question_callback: Callable[[List[dict]], Any] | None = None,
 ) -> str:
     """Execute one turn through the service shared with the in-process TUI."""
     config = getattr(agent, "config", None)
@@ -69,7 +71,9 @@ async def _run_turn(
         ),
     )
     try:
-        async for event in runner.stream(confirm_callback, lock=lock):
+        async for event in runner.stream(
+            confirm_callback, question_callback, lock=lock
+        ):
             await send(_event_to_frame(event))
     except asyncio.CancelledError:
         await send({"type": "interrupted", "data": {"full_text": runner.partial_text}})
@@ -135,9 +139,7 @@ async def websocket_chat(websocket: WebSocket) -> None:
     permission_mode = str(
         getattr(config, "api_permission_mode", "prompt") or "prompt"
     ).lower()
-    permission_timeout = float(
-        getattr(config, "api_permission_timeout", 120.0) or 120.0
-    )
+    permission_timeout = float(getattr(config, "api_permission_timeout", 120.0))
 
     # Frames are queued and written by a dedicated task so a slow/backpressured
     # client never holds the process-wide agent lock (which _run_turn needs)
@@ -160,7 +162,9 @@ async def websocket_chat(websocket: WebSocket) -> None:
         outbox.put_nowait(frame)
 
     broker = PermissionBroker(send, timeout=permission_timeout)
+    question_broker = QuestionBroker(send)
     confirm_callback = _api_confirm if permission_mode == "auto" else broker.request
+    question_callback = question_broker.request
 
     messages: List[Message] = []
     connection_session_id = ""
@@ -248,6 +252,7 @@ async def websocket_chat(websocket: WebSocket) -> None:
                 confirm_callback,
                 send,
                 server_name,
+                question_callback=question_callback,
             )
 
     async def _turn_wrapper(data: dict) -> None:
@@ -313,6 +318,34 @@ async def websocket_chat(websocket: WebSocket) -> None:
                     )
                 continue
 
+            if action == "question_response":
+                request_id = data.get("id")
+                if not isinstance(request_id, str) or "answers" not in data:
+                    await send(
+                        {
+                            "type": "error",
+                            "data": {
+                                "message": "question_response requires string 'id' and 'answers'"
+                            },
+                        }
+                    )
+                    continue
+                try:
+                    resolved = question_broker.resolve(request_id, data["answers"])
+                except ValueError as e:
+                    await send({"type": "error", "data": {"message": str(e)}})
+                    continue
+                if not resolved:
+                    await send(
+                        {
+                            "type": "error",
+                            "data": {
+                                "message": "Unknown or expired question request id"
+                            },
+                        }
+                    )
+                continue
+
             if action == "interrupt":
                 if not _turn_active():
                     await send(
@@ -323,6 +356,7 @@ async def websocket_chat(websocket: WebSocket) -> None:
                     )
                     continue
                 broker.cancel_all("deny")
+                question_broker.cancel_all()
                 assert turn_task is not None
                 turn_task.cancel()
                 await asyncio.gather(turn_task, return_exceptions=True)
@@ -419,6 +453,7 @@ async def websocket_chat(websocket: WebSocket) -> None:
         logger.debug("WebSocket client disconnected from /v1/chat")
     finally:
         broker.cancel_all("deny")
+        question_broker.cancel_all()
         if _turn_active():
             assert turn_task is not None
             turn_task.cancel()

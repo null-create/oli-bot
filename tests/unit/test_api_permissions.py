@@ -4,7 +4,7 @@ import asyncio
 
 import pytest
 
-from oli_bot.api.permissions import PermissionBroker
+from oli_bot.api.permissions import PermissionBroker, QuestionBroker
 
 
 async def _wait_for(predicate, attempts=200):
@@ -73,3 +73,40 @@ async def test_broker_cancel_all_resolves_pending_prompts():
     assert broker.cancel_all("deny") == 1
     assert await pending == "deny"
     assert broker.pending_count == 0
+
+
+async def test_broker_zero_timeout_waits_until_resolved_or_cancelled():
+    sent = []
+
+    async def send(frame):
+        sent.append(frame)
+
+    broker = PermissionBroker(send, timeout=0)
+    pending = asyncio.create_task(broker.request("Wait forever"))
+    await _wait_for(lambda: bool(sent))
+    await asyncio.sleep(0)
+    assert not pending.done()
+    assert sent[0]["data"]["timeout"] is None
+
+    assert broker.cancel_all("deny") == 1
+    assert await pending == "deny"
+
+
+async def test_question_broker_round_trip_and_cancellation():
+    sent = []
+
+    async def send(frame):
+        sent.append(frame)
+
+    broker = QuestionBroker(send)
+    pending = asyncio.create_task(broker.request([{"question": "Proceed?"}]))
+    await _wait_for(lambda: bool(sent))
+    request_id = sent[0]["data"]["id"]
+    assert sent[0]["type"] == "question_request"
+    assert broker.resolve(request_id, {"answer": "yes"}) is True
+    assert await pending == '{"answer": "yes"}'
+
+    cancelled = asyncio.create_task(broker.request([{"question": "Again?"}]))
+    await _wait_for(lambda: broker.pending_count == 1)
+    assert broker.cancel_all() == 1
+    assert await cancelled is None

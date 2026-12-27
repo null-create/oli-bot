@@ -587,7 +587,7 @@ class ConfigScreen(ModalScreen[dict | None]):
                     value=api.get("permission_mode", "prompt"),
                 )
                 yield Input(
-                    placeholder=f"Permission timeout seconds ({api.get('permission_timeout', 120.0)})",
+                    placeholder=f"Permission timeout seconds, 0 waits indefinitely ({api.get('permission_timeout', 120.0)})",
                     id="cfg-api-permission-timeout",
                     classes="config-input",
                     value=str(api.get("permission_timeout", 120.0)),

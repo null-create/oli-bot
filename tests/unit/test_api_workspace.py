@@ -120,7 +120,10 @@ def test_set_sensitive_workspace_grants_scope(api, tmp_path):
     sensitive.mkdir()
     assert is_sensitive_path(sensitive)
 
-    resp = api.client.put("/v1/workspace", json={"path": str(sensitive)})
+    resp = api.client.put(
+        "/v1/workspace",
+        json={"path": str(sensitive), "permission": "session"},
+    )
     assert resp.status_code == 200
     state = resp.json()
     assert state["sensitive"] is True

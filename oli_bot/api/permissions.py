@@ -10,6 +10,7 @@ action, mirroring the TUI's "allow once / allow for session / deny" choices.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import uuid
 from typing import Awaitable, Callable, Dict, Optional
@@ -28,7 +29,7 @@ class PermissionBroker:
         timeout: float = 120.0,
     ):
         self._send = send
-        self._timeout = max(0.1, float(timeout))
+        self._timeout = float(timeout)
         self._pending: Dict[str, asyncio.Future] = {}
 
     @property
@@ -53,12 +54,14 @@ class PermissionBroker:
                         "description": description,
                         "options": ["once", "session", "deny"],
                         "default": "deny",
-                        "timeout": self._timeout,
+                        "timeout": self._timeout if self._timeout > 0 else None,
                     },
                 }
             )
             try:
-                return await asyncio.wait_for(future, self._timeout)
+                if self._timeout > 0:
+                    return await asyncio.wait_for(future, self._timeout)
+                return await future
             except asyncio.TimeoutError:
                 logger.info(
                     "Permission request %s timed out after %.1fs; denying",
@@ -101,4 +104,57 @@ class PermissionBroker:
         return cancelled
 
 
-__all__ = ["PermissionBroker", "VALID_DECISIONS"]
+class QuestionBroker:
+    """Track question rounds for one WebSocket connection."""
+
+    def __init__(self, send: Callable[[dict], Awaitable[None]]):
+        self._send = send
+        self._pending: Dict[str, asyncio.Future] = {}
+
+    @property
+    def pending_count(self) -> int:
+        return len(self._pending)
+
+    async def request(self, questions: list[dict]) -> str | None:
+        request_id = f"question-{uuid.uuid4().hex}"
+        future: asyncio.Future = asyncio.get_running_loop().create_future()
+        self._pending[request_id] = future
+        try:
+            await self._send(
+                {
+                    "type": "question_request",
+                    "data": {"id": request_id, "questions": questions},
+                }
+            )
+            return await future
+        finally:
+            self._pending.pop(request_id, None)
+
+    def resolve(self, request_id: str, answers: Any) -> bool:
+        future = self._pending.get(request_id)
+        if future is None or future.done():
+            return False
+        if answers is None:
+            future.set_result(None)
+        elif isinstance(answers, str):
+            future.set_result(answers)
+        elif isinstance(answers, dict):
+            future.set_result(json.dumps(answers))
+        elif isinstance(answers, list):
+            future.set_result(json.dumps(answers))
+        else:
+            raise ValueError(
+                "question_response 'answers' must be a string, object, array, or null"
+            )
+        return True
+
+    def cancel_all(self) -> int:
+        cancelled = 0
+        for future in list(self._pending.values()):
+            if not future.done():
+                future.set_result(None)
+                cancelled += 1
+        return cancelled
+
+
+__all__ = ["PermissionBroker", "QuestionBroker", "VALID_DECISIONS"]

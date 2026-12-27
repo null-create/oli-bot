@@ -14,6 +14,7 @@ from .routers import (
     config,
     health,
     mcp,
+    operations,
     profiles,
     sessions,
     workspace,
@@ -44,7 +45,8 @@ def init_state(app: FastAPI) -> None:
     app.state.runtime = runtime
     app.state.config = config
     app.state.agent = agent
-    app.state.lock = asyncio.Lock()
+    app.state.lock = runtime.turn_lock
+    app.state.settings_manager = SettingsManager()
     app.state.session_store = runtime.store
     app.state.workspace_manager = runtime.workspace_manager
     app.state.upstream_manager = runtime.upstream_manager
@@ -85,6 +87,7 @@ def create_app() -> FastAPI:
         ws.router,
         sessions.router,
         config.router,
+        operations.router,
         mcp.router,
         profiles.router,
         workspace.router,

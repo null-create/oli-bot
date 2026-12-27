@@ -105,24 +105,7 @@ setup_logging(log_path=configs.log_file)
 logger = logging.getLogger(__name__)
 
 # Top-level slash commands, single source of truth for autocomplete
-COMMANDS = (
-    "/help",
-    "/clear",
-    "/models",
-    "/model",
-    "/config",
-    "/servers",
-    "/mode",
-    "/profile",
-    "/context",
-    "/mcp",
-    "/sessions",
-    "/workspace",
-    "/home",
-    "/offline",
-    "/dry-run",
-    "/voice",
-)
+from .service.commands import COMMANDS
 
 # Max chars of tool arguments folded into a restored one-line tool summary
 _TOOL_SUMMARY_LEN = 120
@@ -2610,7 +2593,7 @@ class OliBot(App):
             on_session_created=self._session_recreated,
             on_warnings=_warnings,
         )
-        agen = runner.stream(self._permission_callback)
+        agen = runner.stream(self._permission_callback, self._question_callback)
         try:
             async for event in agen:
                 if self._interrupt_requested == turn_id:

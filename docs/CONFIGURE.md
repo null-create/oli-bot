@@ -80,7 +80,7 @@ If `~/.config/oli/settings.json` does not exist, it is auto-created on first loa
 | `api_mode`                   | `agent`                                | `OLI_API_MODE`                 | Agent mode for `oli-server` (`agent`, `ask`, `plan`, `chat`)                                                                                      |
 | `api_allowed_origins`        | `""`                                   | `OLI_API_ALLOWED_ORIGINS`      | Comma-separated browser origins allowed to call the API, on top of same-origin loopback requests                                                  |
 | `api_permission_mode`        | `prompt`                               | `OLI_API_PERMISSION_MODE`      | WebSocket permission policy: `prompt` asks the client; `auto` keeps the legacy auto-approve behaviour. REST always auto-approves.                 |
-| `api_permission_timeout`     | `120.0`                                | `OLI_API_PERMISSION_TIMEOUT`   | Seconds to wait for a WebSocket `permission_response` before denying                                                                              |
+| `api_permission_timeout`     | `120.0`                                | `OLI_API_PERMISSION_TIMEOUT`   | Seconds to wait for a WebSocket `permission_response` before denying; `0` waits indefinitely until response, interrupt, or disconnect              |
 
 > The `/config` screen renders every setting above, and `GET/PUT /v1/config`
 > exposes the same flat field names for browser clients.

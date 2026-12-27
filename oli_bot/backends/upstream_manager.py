@@ -18,11 +18,12 @@ CONFIG_FILE = Path.joinpath(CONFIG_DIR, "hosts.json")
 
 
 class UpstreamManager:
-    def __init__(self, config_path: str = CONFIG_FILE):
+    def __init__(self, config_path: str | None = CONFIG_FILE):
         self.config_path = config_path
         self.servers: List[HostConfig] = []
-        Path(self.config_path).parent.mkdir(parents=True, exist_ok=True)
-        self._load()
+        if self.config_path is not None:
+            Path(self.config_path).parent.mkdir(parents=True, exist_ok=True)
+            self._load()
 
     def add_server(self, name: str, url: str) -> bool:
         if any(s.name == name for s in self.servers):
@@ -195,6 +196,8 @@ class UpstreamManager:
         self._save()
 
     def _load(self) -> None:
+        if self.config_path is None:
+            return
         path = Path(self.config_path)
         if not path.exists():
             return
@@ -217,6 +220,8 @@ class UpstreamManager:
             logger.warning("Failed to load Ollama server config: %s", e)
 
     def _save(self) -> None:
+        if self.config_path is None:
+            return
         data = {
             "hosts": [
                 {

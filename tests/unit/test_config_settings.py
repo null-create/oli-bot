@@ -63,6 +63,18 @@ def test_use_oauth_settings_round_trip(tmp_path):
     assert mgr.to_appconfig(settings).use_oauth is True
 
 
+def test_settings_load_does_not_mutate_shared_defaults(tmp_path):
+    from oli_bot.settings import DEFAULT_SETTINGS
+
+    manager = SettingsManager(config_dir=tmp_path)
+    loaded = manager.load()
+    loaded["api_server"]["host"] = "0.0.0.0"
+    loaded["openai"]["optional_headers"]["X-Test"] = "changed"
+
+    assert DEFAULT_SETTINGS["api_server"]["host"] == "127.0.0.1"
+    assert "X-Test" not in DEFAULT_SETTINGS["openai"]["optional_headers"]
+
+
 def test_settings_manager_defaults_have_25_iterations(tmp_path):
     mgr = SettingsManager(config_dir=tmp_path)
     defaults = mgr.get_defaults()
@@ -193,7 +205,6 @@ def test_egress_defaults(monkeypatch):
     assert cfg.egress_max_chars == 4000
     assert cfg.egress_scan_max_chars == 2_000_000
     assert cfg.egress_audit_enabled is True
-
 
 
 def test_settings_manager_created_file_uses_source_defaults(tmp_path):
