@@ -4,7 +4,7 @@ Agent profiles define the system prompt, available tools, and permission rules f
 
 ## Structure
 
-Profiles live under `profiles/<name>/` and consist of:
+Built-in profiles live under `oli_bot/profiles/<name>/` and consist of:
 
 | File           | Required | Purpose                                                 |
 | -------------- | -------- | ------------------------------------------------------- |
@@ -25,7 +25,7 @@ When a profile is loaded, both `AGENTS.md` and `SKILLS.md` are combined into the
 | `reviewer`   | Code-review profile — read-only analysis with test/lint execution; no file modifications         |
 | `editor`     | Writing-editor profile — proofreading, grammar and prose health, creative-writing feedback       |
 | `writer`     | Technical writer profile — prose, documentation, READMEs, changelogs, and guides                 |
-| `planner`    | Planning agent — decomposes goals into structured, saved plans; no file modifications            |
+| `planner`    | Planning agent — instructed to save plans through `notebook` without editing project files; its current manifest also permits write/edit and shell tools |
 
 ## profile.json manifest
 
@@ -67,13 +67,13 @@ Practical consequence: permissiveness never propagates downward — a child can 
 
 ## Creating profiles
 
-- **Manually** -- create a `profiles/<name>/` directory with an `AGENTS.md` and optional `profile.json`.
-- **Auto-generate** -- `/profile create <name>` invokes the current model to generate an `AGENTS.md` tailored to the given name. The prompt includes tool descriptions and (if available) the default profile as a reference. Only `AGENTS.md` is auto-generated; `SKILLS.md` and `profile.json` must be created manually if desired.
+- **Manually** -- create an `oli_bot/profiles/<name>/` directory with an `AGENTS.md` and optional `profile.json`. A default manifest is generated on first load if it is missing.
+- **Auto-generate** -- `/profile create <name>` invokes the current model to generate an `AGENTS.md` tailored to the given name and also creates a default `profile.json`. The prompt includes tool descriptions and (if available) the default profile as a reference. Add `SKILLS.md` manually if desired. Review the generated manifest before relying on the profile for sensitive work.
 
 ## Loading profiles
 
 - **Startup** -- `--profile <name>` selects the profile; if omitted, the value of `default_profile` in `settings.json` (under `session.default_profile`) is used, falling back to `default`. Set a persistent startup profile via `/config` → **Session & Workspace → Default profile on startup**, or via `OLI_DEFAULT_PROFILE`.
-- **Runtime** -- `/profile load <name>` clears the conversation and prepends the new system message
+- **Runtime** -- `/profile load <name>` selects the new profile, saves and clears the current conversation in place, and reloads that session into the WebSocket. The session ID is retained; the new system prompt is composed on the next turn.
 - **List** -- `/profile list` shows available profiles
 
 See [TOOLS.md](TOOLS.md) for how profile permissions interact with the tool permission system.

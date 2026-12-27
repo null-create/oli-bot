@@ -4,10 +4,9 @@ The API server lives in the [`oli_bot/api/`](../oli_bot/api/) package (a FastAPI
 app factory in `app.py`, route modules in `routers/`, plus `harness.py`,
 `runner.py`, `session_service.py`, `errors.py`, `convert.py`, and `deps.py`).
 [`oli_bot/api_server.py`](../oli_bot/api_server.py) is a compatibility shim that
-re-exports the same public surface as the historical single module. It exposes
-the same `Agent`
-harness that powers the TUI over an OpenAI-compatible REST API plus a stateful
-WebSocket. Any client that speaks the OpenAI wire protocol — the `openai` Python
+re-exports the same public surface as the historical single module. The server
+owns the agent harness used by the TUI's private subprocess and exposes it over
+an OpenAI-compatible REST API plus a stateful WebSocket. Any client that speaks the OpenAI wire protocol — the `openai` Python
 SDK, `curl`, or a custom HTTP client — can drive the full tool-calling agent,
 including built-in tools, MCP servers, profiles, and modes.
 
@@ -54,6 +53,8 @@ curl http://localhost:9734/v1/models -H "Authorization: Bearer $OLI_API_TOKEN"
 The OpenAI Python SDK takes it as its `api_key`:
 
 ```python
+import os
+
 from openai import OpenAI
 
 client = OpenAI(
@@ -106,7 +107,7 @@ only the first.
 
 The server uses the same `AppConfig` as the TUI (see
 [CONFIGURE.md](CONFIGURE.md)) for backend, model, offline/dry-run, and profile
-settings. Five fields are specific to the server:
+settings. The server-specific fields are:
 
 | Setting (env var)                         | Default     | Description                                                                  |
 | ----------------------------------------- | ----------- | ---------------------------------------------------------------------------- |
@@ -115,6 +116,8 @@ settings. Five fields are specific to the server:
 | `api_profile` (`OLI_API_PROFILE`)         | `default`   | Profile the API server loads at startup (independent of the TUI's `OLI_DEFAULT_PROFILE`) |
 | `api_mode` (`OLI_API_MODE`)               | `agent`     | Mode: `agent` / `ask` / `chat` / `plan`                                      |
 | `api_allowed_origins` (`OLI_API_ALLOWED_ORIGINS`) | `""` | Comma-separated browser origins allowed to call the API, on top of loopback  |
+| `api_permission_mode` (`OLI_API_PERMISSION_MODE`) | `prompt` | WebSocket permission policy: `prompt` or `auto`; REST always auto-approves |
+| `api_permission_timeout` (`OLI_API_PERMISSION_TIMEOUT`) | `120.0` | Seconds before a WebSocket permission prompt denies; `0` waits indefinitely |
 
 The token is not a settings field: it lives in `OLI_API_TOKEN` or the
 `api_token` file described above.
@@ -201,7 +204,7 @@ methods for status, mode/model/server, config, profile, session, MCP, workspace,
 offline, and dry-run operations. `PrivateServer(..., cwd=...)` defaults to the
 caller's current directory so the server derives its default workspace there.
 
-The Textual TUI now uses this client/private-server path exclusively. It owns
+The Textual TUI uses this client/private-server path exclusively. It owns
 rendering and interaction only; the subprocess owns the agent, tools, backend,
 MCP children, and persisted sessions. Mutating typed-client REST requests send
 `X-Oli-Session-ID` with the selected session. The server loads that conversation
@@ -227,8 +230,8 @@ cross-client history overwrites. Read-only requests do not require the header.
   work: it is per-thread reentrant, and all coroutines sharing the event loop
   run on the same thread.)
 - **Permission handling** — REST has no interactive channel, so its confirm
-  callback auto-defaults to `"session"` for every scope (the REST equivalent of
-  the TUI's "Allow for session"). The stateful WebSocket does have a channel, so
+  callback auto-defaults to `"session"` for every scope. Those grants last for
+  the server process, not just the individual REST request. The stateful WebSocket does have a channel, so
   it prompts the client by default (`permission_request` → `permission_response`)
   and denies on timeout. Offline mode and dry-run gating from `AppConfig` still
   apply unchanged on both surfaces. Set `OLI_API_PERMISSION_MODE=auto` to restore
@@ -383,6 +386,8 @@ a failed run emits one final SSE frame whose payload is `{"error": {...}}` befor
 #### OpenAI Python SDK
 
 ```python
+import os
+
 from openai import OpenAI
 
 client = OpenAI(
@@ -527,14 +532,18 @@ Non-unrestricted sub-agents (`redact-on-return` / `local-only`, derived from
 `data_sensitivity`/`egress` in `agents.yaml`) never stream raw text over the
 API. Their `sub_agent_*` frames and `todo` frames carry only the redacted
 projection or the receipt (`egress_withheld: true`), and the completed frame's
-`redactions` map reports counts by redactor. Raw output is local to the TUI's
-sub-agent viewer. The same policy governs the root tool result returned to the
-model and the turn activity persisted in session JSON.
+`redactions` map reports counts by redactor. The same policy governs the root
+tool result returned to the model, the TUI sub-agent viewer, and the turn
+activity persisted in session JSON. Non-unrestricted runs do not expose raw
+output to the client.
 
 Example client:
 
 ```python
-import asyncio, json, os
+import asyncio
+import json
+import os
+
 import websockets
 
 TOKEN = os.environ["OLI_API_TOKEN"]
@@ -597,7 +606,8 @@ management commands while keeping different clients' histories isolated.
 
 | Method and path | Operation |
 | --- | --- |
-| `GET /v1/status` | Backend, server, model/tier, mode, profile/version, workspace, offline/dry-run, and token context |
+| `GET /v1/status` | Backend, server, model/tier, mode, profile/version, workspace, offline/dry-run, session, and token context |
+| `GET /v1/agents` | List configured agent pools and their effective backend/profile settings |
 | `PUT /v1/mode` | Set `agent`, `ask`, `plan`, or `chat` mode after sanitizing tool history |
 | `GET /v1/model/available` | List models from the active backend, applying configured filters |
 | `PUT /v1/model` | Select the active model (`{"model": "..."}`) |
@@ -612,10 +622,18 @@ management commands while keeping different clients' histories isolated.
 | `PUT /v1/servers/{name}/model` | Set a server's default model |
 | `PUT /v1/offline`, `PUT /v1/dry-run` | Set (`{"enabled": bool}`) or toggle runtime gates |
 | `GET /v1/offline/verify` | Report outbound web/MCP configuration warnings |
+| `GET /v1/profiles` | List profiles and manifest summaries |
+| `PUT /v1/profiles/{name}` | Select a profile process-wide |
+| `PUT /v1/profiles/{name}/mcp/{server}` | Allow an MCP server's tools in a profile manifest |
 | `POST /v1/profiles` | Generate and save a profile with the active model |
+| `GET/POST /v1/sessions` | List sessions or create a fresh one |
+| `POST /v1/sessions/clear` | Clear a selected conversation |
+| `GET/PUT/DELETE /v1/sessions/{id}` | Inspect, rename, or delete a saved session |
 | `POST /v1/sessions/resume-last` | Resume the newest session in the active server namespace |
 | `POST /v1/sessions/purge` | Purge all sessions, or one server's sessions with `{"server": "..."}` |
 | `PUT /v1/sessions/{id}/switch` | Switch the shared command facade to a saved session |
+| `GET/PUT/DELETE /v1/workspace` | Inspect, set, or clear the process-wide workspace |
+| `GET /v1/fs/list` | List a directory for the workspace picker |
 
 `GET /v1/status` and `POST /v1/sessions/clear` also accept
 `?session_id=<full-id>` to inspect or clear a specific persisted conversation.
@@ -780,9 +798,10 @@ also needs a clean slate.
   shell tools that touch paths outside the workspace; WebSocket clients receive
   a `permission_request` instead (unless `api_permission_mode = "auto"`). Both
   surfaces still respect offline/dry-run gating.
-- **Modes** — in `ask` / `plan` modes only read-only tools are exposed (plus
-  MCP limits per mode); in `chat` mode no tools are offered at all. The mode also
-  shapes the system prompt, exactly as in the TUI.
+- **Modes** — `ask` exposes only built-in read-only tools (no MCP tools),
+  `plan` exposes built-in research/planning tools plus MCP tools, `agent`
+  exposes all available tools, and `chat` offers no tools. The mode also shapes
+  the system prompt, as in the TUI.
 - **Profiles** — `PUT /v1/profiles/{name}` mutates the single shared `Agent`, so
   the new system prompt and tool permissions apply process-wide from the next
   turn on, across every open WebSocket and in-flight request queue. There is no
@@ -793,7 +812,7 @@ also needs a clean slate.
 - **Interrupts** — `{"action": "interrupt"}` cancels the in-flight turn, kills
   shell subprocesses started by it, and cancels a delegated `dispatch` fan-out.
   The partial user turn is rolled back and the client receives `interrupted`
-  followed by `done` (`interrupted: true`). The local Transformers backend only
-  observes cancellation after its current generation pass finishes.
+  followed by `done` (`interrupted: true`). The local Transformers backend uses
+  an event-backed stopping criterion to halt generation at the next token.
 - **Logging** — the server writes NDJSON to `AppConfig.log_file` via the shared
   logger in [`logger.py`](../oli_bot/logger.py).

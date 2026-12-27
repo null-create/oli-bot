@@ -8,14 +8,14 @@ version = "0.1.0"
 description = "An extensible, terminal-based AI agent — Textual TUI + OpenAI-compatible REST API with MCP tool integration."
 readme = "README.md"
 requires-python = ">=3.11"
-license = { text = "MIT" }
+license = { text = "GPL-3.0-or-later" }
 authors = [{ name = "null-create" }]
 keywords = ["ai", "agent", "llm", "cli", "tui", "mcp", "ollama", "openai"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Environment :: Console",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: MIT License",
+    "License :: OSI Approved :: GNU General Public License v3 or later (GPLv3+)",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
