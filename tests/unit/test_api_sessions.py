@@ -16,7 +16,7 @@ import oli_bot.api_server as api_server
 from oli_bot.agent import Agent
 from oli_bot.config import AppConfig
 from oli_bot.mcp_client import MCPClientManager
-from oli_bot.models import TextChunk, ToolCall, ToolCallChunk
+from oli_bot.models import Message, TextChunk, ToolCall, ToolCallChunk
 from oli_bot.sessions import ConversationStore, Session
 from oli_bot.tools.manager import BuiltinToolManager
 from tests.api_auth_helpers import install_test_auth
@@ -24,6 +24,9 @@ from tests.api_auth_helpers import install_test_auth
 
 class _TextStub:
     model = "stub-text"
+
+    def set_base_url(self, url):
+        self.base_url = url
 
     async def stream_generate(self, messages, tools=None, max_tokens=None):
         yield TextChunk("Hello ")
@@ -239,6 +242,122 @@ def test_websocket_clear_wipes_persisted_session(api):
 
     stored = api.client.get(f"/v1/sessions/{sid}").json()
     assert stored["messages"] == []
+
+
+def test_rest_command_after_socket_turn_does_not_save_stale_history(api, tmp_path):
+    api.application.state.agent.mcp_manager.config_path = str(
+        tmp_path / "isolated-mcp.json"
+    )
+    api.application.state.agent.mcp_manager.servers.clear()
+    sid = api.client.post("/v1/sessions").json()["id"]
+    with api.client.websocket_connect("/v1/chat") as ws:
+        assert ws.receive_json()["type"] == "connected"
+        ws.send_json({"content": "persisted", "session_id": sid})
+        assert _recv_until_done(ws)[-1]["type"] == "done"
+
+        # A server switch saves the old namespace before creating a session in
+        # the new one. It must see socket history, not the facade's initial [].
+        operations = api.application.state.operations
+        operations.upstream_manager.add_server("default", "http://127.0.0.1:1")
+        operations.upstream_manager.add_server("other", "http://127.0.0.1:2")
+        response = api.client.put(
+            "/v1/servers/other/switch", headers={"X-Oli-Session-ID": sid}
+        )
+        assert response.status_code == 200
+
+    stored = api.store.load_session("default", sid)
+    assert stored is not None
+    contents = [message["content"] for message in stored["messages"]]
+    assert "persisted" in contents
+    assert "Hello from stub" in contents
+
+
+def test_scoped_rest_mutation_does_not_overwrite_another_socket_session(api):
+    first = api.client.post("/v1/sessions").json()["id"]
+    second = api.client.post("/v1/sessions").json()["id"]
+    with (
+        api.client.websocket_connect("/v1/chat") as first_ws,
+        api.client.websocket_connect("/v1/chat") as second_ws,
+    ):
+        assert first_ws.receive_json()["type"] == "connected"
+        assert second_ws.receive_json()["type"] == "connected"
+        first_ws.send_json({"content": "first only", "session_id": first})
+        assert _recv_until_done(first_ws)[-1]["type"] == "done"
+        second_ws.send_json({"content": "second only", "session_id": second})
+        assert _recv_until_done(second_ws)[-1]["type"] == "done"
+
+        # This command is scoped to the second client. It must not copy the
+        # second history into the app facade and later save it over the first.
+        response = api.client.put(
+            "/v1/mode",
+            json={"mode": "ask"},
+            headers={"X-Oli-Session-ID": second},
+        )
+        assert response.status_code == 200
+        first_ws.send_json({"content": "first again", "session_id": first})
+        assert _recv_until_done(first_ws)[-1]["type"] == "done"
+
+    first_data = api.store.load_session("default", first)
+    second_data = api.store.load_session("default", second)
+    assert [m["content"] for m in first_data["messages"] if m["role"] == "user"] == [
+        "first only",
+        "first again",
+    ]
+    assert [m["content"] for m in second_data["messages"] if m["role"] == "user"] == [
+        "second only"
+    ]
+
+
+def test_done_frame_follows_session_persistence(api):
+    sid = api.client.post("/v1/sessions").json()["id"]
+    with api.client.websocket_connect("/v1/chat") as ws:
+        assert ws.receive_json()["type"] == "connected"
+        ws.send_json({"content": "save before done", "session_id": sid})
+        while True:
+            frame = ws.receive_json()
+            if frame["type"] != "done":
+                continue
+            stored = api.client.get(f"/v1/sessions/{sid}").json()
+            assert [m["content"] for m in stored["messages"]] == [
+                "save before done",
+                "Hello from stub",
+            ]
+            break
+
+
+def test_websocket_load_action_rebinds_without_erasing_history(api):
+    first = api.client.post("/v1/sessions").json()["id"]
+    second = api.client.post("/v1/sessions").json()["id"]
+    api.store.save_session(
+        "default",
+        second,
+        [Message(role="user", content="second history")],
+        "stub",
+        "none",
+    )
+    with api.client.websocket_connect("/v1/chat") as ws:
+        assert ws.receive_json()["type"] == "connected"
+        ws.send_json({"content": "first turn", "session_id": first})
+        assert _recv_until_done(ws)[-1]["type"] == "done"
+        ws.send_json({"action": "load", "session_id": second})
+        assert ws.receive_json() == {
+            "type": "loaded",
+            "data": {"session_id": second},
+        }
+        ws.send_json({"content": "next", "session_id": second})
+        assert _recv_until_done(ws)[-1]["type"] == "done"
+
+    first_data = api.store.load_session("default", first)
+    second_data = api.store.load_session("default", second)
+    assert [m["content"] for m in first_data["messages"]] == [
+        "first turn",
+        "Hello from stub",
+    ]
+    assert [m["content"] for m in second_data["messages"]] == [
+        "second history",
+        "next",
+        "Hello from stub",
+    ]
 
 
 def test_websocket_persists_turn_activity(api):

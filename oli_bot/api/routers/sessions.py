@@ -43,7 +43,9 @@ async def create_session(
     operations: ServiceOperations = Depends(get_operations),
 ) -> Dict[str, Any]:
     state = await _run(operations, operations.new_session)
-    return state["session"] or {}
+    # Keep the original raw-session response for existing clients and expose
+    # the command state's canonical ID alongside it for newer frontends.
+    return {**(state["session"] or {}), "session_id": state["session_id"]}
 
 
 @router.post("/clear")

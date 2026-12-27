@@ -41,6 +41,21 @@ async def select_profile(
     return _summary(operations, name)
 
 
+@router.put("/{name}/mcp/{server_name}")
+async def allow_profile_mcp_server(
+    name: str,
+    server_name: str,
+    _: None = Depends(reject_process_wide_session_binding),
+    operations: ServiceOperations = Depends(get_operations),
+) -> Dict[str, Any]:
+    try:
+        return await operations.mutate(
+            lambda: operations.allow_mcp_server(name, server_name)
+        )
+    except (OperationError, ValueError, OSError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 @router.post("")
 async def create_profile(
     body: CreateProfileBody,

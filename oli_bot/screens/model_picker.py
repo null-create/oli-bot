@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from rich.text import Text
 from textual.app import ComposeResult
 from textual.containers import Container
 from textual.screen import ModalScreen
@@ -47,7 +48,7 @@ class ModelPicker(ModalScreen[str | None]):
             yield Label("Select a model", id="model-picker-title")
             with ListView(id="model-list"):
                 for name in self.models:
-                    yield ListItem(Label(f"  {name}"))
+                    yield ListItem(Label(Text(f"  {name}")))
             yield Label(
                 "\u2191\u2193 navigate \u00b7 Enter select \u00b7 Esc cancel",
                 id="model-picker-footer",

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Optional
 
+from rich.text import Text
 from textual.app import ComposeResult
 from textual.containers import Container
 from textual.screen import ModalScreen
@@ -52,7 +53,7 @@ class ServerListScreen(ModalScreen[Optional[str]]):
                 for s in self.servers:
                     prefix = "* " if s.active else "  "
                     model = f"  ({s.default_model})" if s.default_model else ""
-                    yield ListItem(Label(f"{prefix}{s.name} — {s.url}{model}"))
+                    yield ListItem(Label(Text(f"{prefix}{s.name} — {s.url}{model}")))
             yield Label(
                 "\u2191\u2193 navigate \u00b7 Enter switch \u00b7 Esc cancel",
                 id="servers-footer",

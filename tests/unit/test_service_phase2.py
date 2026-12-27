@@ -231,12 +231,17 @@ def test_deleting_active_session_does_not_recreate_deleted_file(tmp_path):
     operations = _operations(tmp_path)
     session_id = operations.new_session()["session_id"]
     operations.messages.append(Message(role="user", content="delete me"))
-    operations.delete_session(session_id[:8])
+    result = operations.delete_session(session_id[:8])
     assert (
         operations._require_store().load_session(operations.server_name, session_id)
         is None
     )
     assert operations.current_session_id != session_id
+    assert result["session_id"] == operations.current_session_id
+    replacement = operations._require_store().load_session(
+        operations.server_name, result["session_id"]
+    )
+    assert [message["role"] for message in replacement["messages"]] == ["system"]
 
 
 def test_session_prefix_must_be_unique(tmp_path):
@@ -264,6 +269,35 @@ def test_switch_server_saves_old_namespace_before_creating_new_session(tmp_path)
         operations._require_store().load_session("two", operations.current_session_id)
         is not None
     )
+
+
+def test_session_reference_reloads_after_acquiring_mutation_lock(tmp_path):
+    operations = _operations(tmp_path)
+    session_id = operations.new_session()["session_id"]
+    store = operations._require_store()
+    store.save_session(
+        operations.server_name,
+        session_id,
+        [Message(role="user", content="latest socket turn")],
+        "large",
+        "default",
+    )
+    scoped = operations.for_session_reference(session_id)
+    # A newer save after facade creation must win; loading happens under lock.
+    store.save_session(
+        operations.server_name,
+        session_id,
+        [Message(role="user", content="newest socket turn")],
+        "large",
+        "default",
+    )
+    asyncio.run(scoped.mutate(lambda: scoped.set_mode("ask")))
+    assert [message.content for message in scoped.messages] == ["newest socket turn"]
+    assert [message.role for message in operations.messages] == ["system"]
+    stored = store.load_session(operations.server_name, session_id)
+    assert [message["content"] for message in stored["messages"]] == [
+        "newest socket turn"
+    ]
 
 
 def test_clear_persists_empty_history(tmp_path):

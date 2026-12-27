@@ -44,7 +44,7 @@ class InputPrompt(ModalScreen[str | None]):
 
     def compose(self) -> ComposeResult:
         with Container(id="input-prompt-container"):
-            yield Label(self._title, id="input-prompt-title")
+            yield Label(self._title, id="input-prompt-title", markup=False)
             yield Input(
                 value=self._value, id="input-prompt-field", classes="input-prompt-field"
             )

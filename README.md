@@ -200,12 +200,14 @@ pip install -e '.[dev]'
 pytest
 ```
 
-Tests live in two hermetic suites: **unit** under `tests/unit/` (fast, no I/O,
-~397 cases: sub-agent scaffolding, config env-var precedence, session
-round-trip, permission matrix, truncation boundaries, security regressions,
-OpenAI-style tool-call flushing, in-process API `TestClient` routes) and
-**integration** under `tests/integration/` (slow, scriptable real wire server
-on a real localhost port):
+Tests live in two hermetic suites: **unit** under `tests/unit/` (fast, no I/O:
+sub-agent scaffolding, config env-var precedence, session round-trip and
+cross-client isolation, permission matrix, truncation boundaries, security and
+markup regressions, OpenAI-style tool-call flushing, typed-client frame
+demultiplexing, in-process API `TestClient` routes) and **integration** under
+`tests/integration/` (slow, scriptable real wire server on a real localhost
+port, including real Textual TUI + private-server streaming, resume/session
+switching, and interruption):
 
 | tier | wire                      | real HTTP/SSE | real MCP server                                          | real subprocess                                                     |
 | ---- | ------------------------- | ------------- | -------------------------------------------------------- | ------------------------------------------------------------------- |

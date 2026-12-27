@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from rich.markup import escape
 from textual.widgets import Static
 
 PRIMARY_HEX = "#2ecc71"
@@ -103,7 +104,7 @@ class TodoWidget(Static):
                 }.get(status_key, MUTED_HEX)
 
                 lines.append(
-                    f"  {priority_dot} [{item_style}]{item.content}[/{item_style}]"
+                    f"  {priority_dot} [{item_style}]{escape(item.content)}[/{item_style}]"
                 )
             lines.append("")
 

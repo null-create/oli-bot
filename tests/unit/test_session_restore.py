@@ -18,6 +18,7 @@ from textual.app import App, ComposeResult
 from textual.containers import VerticalScroll
 
 from oli_bot.chat import OliBot, _history_entries
+from oli_bot.chat_base import ChatRender
 from oli_bot.models import Message
 
 # Source-code tool results routinely look like this and break Rich markup.
@@ -150,13 +151,13 @@ class _RestoreHost(App):
 
     ROLE_COLORS = OliBot.ROLE_COLORS
     ROLE_ICONS = OliBot.ROLE_ICONS
-    _role_color = OliBot._role_color
-    _role_icon = OliBot._role_icon
-    _format_timestamp = OliBot._format_timestamp
-    _flat = OliBot._flat
-    _add_message = OliBot._add_message
-    _remove_welcome = OliBot._remove_welcome
-    _restore_history = OliBot._restore_history
+    _role_color = ChatRender._role_color
+    _role_icon = ChatRender._role_icon
+    _format_timestamp = ChatRender._format_timestamp
+    _flat = ChatRender._flat
+    _add_message = ChatRender._add_message
+    _remove_welcome = ChatRender._remove_welcome
+    _restore_history = ChatRender._restore_history
 
     def compose(self) -> ComposeResult:
         yield VerticalScroll(id="chat-log")

@@ -93,6 +93,9 @@ class ServiceOperations:
         self.current_session_id = ""
         self.total_tokens = 0
         self.tokens_estimated = False
+        # Connection-scoped REST facades load their selected session only after
+        # acquiring the mutation lock, avoiding stale read-before-lock snapshots.
+        self._load_session_on_access = False
 
     def _require_store(self) -> ConversationStore:
         if self.store is None:
@@ -142,6 +145,19 @@ class ServiceOperations:
         operations.current_session_id = session_id
         operations.total_tokens = total_tokens
         operations.tokens_estimated = tokens_estimated
+        operations._load_session_on_access = False
+        return operations
+
+    def for_session_reference(self, session_id: str) -> "ServiceOperations":
+        """Return a lazy facade for one client's selected persisted session."""
+        from ..sessions import _validate_session_id
+
+        operations = copy.copy(self)
+        operations.current_session_id = _validate_session_id(session_id)
+        operations.messages = []
+        operations.total_tokens = 0
+        operations.tokens_estimated = False
+        operations._load_session_on_access = True
         return operations
 
     def for_saved_conversation(self, session_id: str) -> "ServiceOperations":
@@ -173,11 +189,29 @@ class ServiceOperations:
             return self.runtime.model_size
         return getattr(self.agent, "_operations_model_size", self._model_size)
 
+    def _load_selected_session(self) -> None:
+        if not self._load_session_on_access:
+            return
+        loaded = load_conversation(
+            self._require_store(),
+            self.agent,
+            self.current_session_id,
+            self.server_name,
+        )
+        self.current_session_id, messages, self.total_tokens, self.tokens_estimated = (
+            loaded
+        )
+        self.messages[:] = messages
+        # Consume the lazy load. In particular, switch_server must not try to
+        # load the old session ID again after changing server namespaces.
+        self._load_session_on_access = False
+
     async def mutate(
         self, operation: Callable[[], Any], *, blocking: bool = True
     ) -> Any:
         if blocking:
             async with self.lock:
+                self._load_selected_session()
                 return await self._invoke(operation)
         if self.lock.locked() or self.agent.generating:
             raise StateBusy("Cannot change shared state while a turn is running")
@@ -187,6 +221,7 @@ class ServiceOperations:
         try:
             if self.agent.generating:
                 raise StateBusy("Cannot change shared state while a turn is running")
+            self._load_selected_session()
             return await self._invoke(operation)
         finally:
             self.lock.release()
@@ -198,6 +233,8 @@ class ServiceOperations:
         return result
 
     def status(self, messages: list[Message] | None = None) -> dict[str, Any]:
+        if messages is None:
+            self._load_selected_session()
         history = self.messages if messages is None else messages
         active = self.upstream_manager.get_active()
         profile = self.agent.profile_data
@@ -283,6 +320,8 @@ class ServiceOperations:
         cleaned = sanitize_tool_history(history)
         history[:] = cleaned
         self.agent.set_mode(mode)
+        if self.current_session_id:
+            self._save_current_session()
         return {"mode": self.agent.mode, "messages_sanitized": before - len(history)}
 
     async def list_available_models(self) -> list[str]:
@@ -465,13 +504,14 @@ class ServiceOperations:
         return {"server": dataclasses.asdict(active), "status": self.status()}
 
     def _activate_server(self, active: HostConfig) -> None:
+        # The caller has already switched UpstreamManager. Apply that active
+        # host to the existing backend without switching the upstream twice.
+        self.agent.backend.set_base_url(active.url)
+        model = active.large_model or active.default_model
+        if model:
+            self.agent.backend.model = model
         if self.runtime is not None:
-            self.runtime.switch_server(active.name)
-        else:
-            self.agent.backend.set_base_url(active.url)
-            model = active.large_model or active.default_model
-            if model:
-                self.agent.backend.model = model
+            self.runtime.backend.model = self.agent.backend.model
 
     def set_default_server(self, name: str) -> dict[str, Any]:
         active = self.upstream_manager.switch_server(name)
@@ -557,6 +597,29 @@ class ServiceOperations:
             # reconstruction requires the normal ServiceRuntime.
             self._sync_config()
         return self.status()
+
+    def allow_mcp_server(self, profile_name: str, server_name: str) -> dict[str, Any]:
+        """Allow an MCP tool pattern in a profile and reload it when active."""
+        if not profile_name or profile_name == "none":
+            raise OperationError("No active profile to update")
+        pattern = f"{server_name}__*"
+        before = self.agent.profile_manager.load_profile(profile_name)
+        already_allowed = before.permission_enforcer.check_tool(
+            f"{server_name}__example"
+        )
+        self.agent.profile_manager.allow_mcp_server(profile_name, server_name)
+        after = self.agent.profile_manager.load_profile(profile_name)
+        if profile_name == self.agent.profile_name:
+            self.agent.load_profile(profile_name)
+        return {
+            "profile": profile_name,
+            "pattern": pattern,
+            "allowed": True,
+            "already_allowed": already_allowed,
+            "blocked_by_deny": not after.permission_enforcer.check_tool(
+                f"{server_name}__example"
+            ),
+        }
 
     def list_profiles(self) -> list[dict[str, Any]]:
         result = []
@@ -699,9 +762,10 @@ class ServiceOperations:
         store = self._require_store()
         if not store.delete_session(self.server_name, session_id):
             raise OperationNotFound("Session not found")
+        replacement_id = ""
         if session_id == self.current_session_id:
-            self.new_session(save_current=False)
-        return {"deleted": session_id}
+            replacement_id = self.new_session(save_current=False)["session_id"]
+        return {"deleted": session_id, "session_id": replacement_id}
 
     def new_session(self, *, save_current: bool = True) -> dict[str, Any]:
         if save_current:

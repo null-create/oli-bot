@@ -43,8 +43,8 @@ async def _run_turn(
     server_name: str = "default",
     *,
     question_callback: Callable[[List[dict]], Any] | None = None,
-) -> str:
-    """Execute one turn through the service shared with the in-process TUI."""
+) -> tuple[str, int, bool]:
+    """Execute one turn and return session ID, total tokens, and estimate flag."""
     config = getattr(agent, "config", None)
     if config is None:
         from ...config import AppConfig
@@ -70,11 +70,22 @@ async def _run_turn(
             _session_created_frame(store, new_id, server_name)
         ),
     )
+    done_frame: dict | None = None
     try:
         async for event in runner.stream(
             confirm_callback, question_callback, lock=lock
         ):
-            await send(_event_to_frame(event))
+            frame = _event_to_frame(event)
+            if frame["type"] == "done":
+                # TurnRunner persists in its finally block after the Done event
+                # is consumed. Hold the wire frame until that work and the final
+                # todo drain finish, so clients can immediately reload session
+                # state without racing the save.
+                done_frame = frame
+                continue
+            await send(frame)
+        if done_frame is not None:
+            await send(done_frame)
     except asyncio.CancelledError:
         await send({"type": "interrupted", "data": {"full_text": runner.partial_text}})
         await send(
@@ -90,7 +101,7 @@ async def _run_turn(
     except Exception as exc:
         logger.exception("Agent process failed over websocket: %s", exc)
         await send({"type": "error", "data": {"message": str(exc)}})
-    return runner.session_id
+    return runner.session_id, runner.total_tokens, runner.tokens_estimated
 
 
 @router.websocket("/v1/chat")
@@ -135,7 +146,6 @@ async def websocket_chat(websocket: WebSocket) -> None:
     config = getattr(websocket.app.state, "config", None) or getattr(
         agent, "config", None
     )
-    server_name = get_ws_session_server(websocket)
     permission_mode = str(
         getattr(config, "api_permission_mode", "prompt") or "prompt"
     ).lower()
@@ -168,13 +178,22 @@ async def websocket_chat(websocket: WebSocket) -> None:
 
     messages: List[Message] = []
     connection_session_id = ""
+    connection_total_tokens = 0
+    connection_tokens_estimated = False
     turn_task: Optional[asyncio.Task] = None
+
+    def _server_name() -> str:
+        # Server switching is process-wide and may happen after this socket
+        # connected. Resolve the namespace for every load/turn/clear instead
+        # of retaining a stale value captured at connect time.
+        return get_ws_session_server(websocket)
 
     def _turn_active() -> bool:
         return turn_task is not None and not turn_task.done()
 
     async def _handle_turn(data: dict) -> None:
-        nonlocal connection_session_id, messages
+        nonlocal connection_session_id, connection_total_tokens
+        nonlocal connection_tokens_estimated, messages
         requested_session = data.get("session_id")
         # Acquire a per-session lock so concurrent WebSocket connections on
         # the same session_id serialize their load->run->save turns
@@ -196,12 +215,14 @@ async def websocket_chat(websocket: WebSocket) -> None:
                         prior_tokens,
                         prior_estimated,
                     ) = _load_conversation(
-                        store, agent, str(requested_session), server_name
+                        store, agent, str(requested_session), _server_name()
                     )
+                    connection_total_tokens = prior_tokens
+                    connection_tokens_estimated = prior_estimated
                     if connection_session_id != str(requested_session):
                         await send(
                             _session_created_frame(
-                                store, connection_session_id, server_name
+                                store, connection_session_id, _server_name()
                             )
                         )
                 except Exception as e:
@@ -239,7 +260,11 @@ async def websocket_chat(websocket: WebSocket) -> None:
                     timestamp=datetime.now(timezone.utc).isoformat(),
                 )
             )
-            connection_session_id = await _run_turn(
+            (
+                connection_session_id,
+                connection_total_tokens,
+                connection_tokens_estimated,
+            ) = await _run_turn(
                 agent,
                 lock,
                 store,
@@ -251,7 +276,7 @@ async def websocket_chat(websocket: WebSocket) -> None:
                 prior_estimated,
                 confirm_callback,
                 send,
-                server_name,
+                _server_name(),
                 question_callback=question_callback,
             )
 
@@ -360,6 +385,70 @@ async def websocket_chat(websocket: WebSocket) -> None:
                 assert turn_task is not None
                 turn_task.cancel()
                 await asyncio.gather(turn_task, return_exceptions=True)
+                prior_tokens = 0
+                prior_estimated = False
+                if connection_session_id and store is not None:
+                    saved = store.load_session(_server_name(), connection_session_id)
+                    if saved is not None:
+                        prior_tokens = int(saved.get("total_tokens") or 0)
+                        prior_estimated = bool(saved.get("total_tokens_estimated"))
+                connection_total_tokens = prior_tokens
+                connection_tokens_estimated = prior_estimated
+                continue
+
+            if action == "load":
+                if _turn_active():
+                    await send(
+                        {
+                            "type": "error",
+                            "data": {"message": "Cannot load while a turn is running"},
+                        }
+                    )
+                    continue
+                requested = data.get("session_id")
+                if not requested:
+                    await send(
+                        {
+                            "type": "error",
+                            "data": {"message": "load requires session_id"},
+                        }
+                    )
+                    continue
+                try:
+                    target_id = _validate_session_id(str(requested))
+                except ValueError as e:
+                    await send({"type": "error", "data": {"message": str(e)}})
+                    continue
+                async with _session_lock(target_id):
+                    if _turn_active():
+                        await send(
+                            {
+                                "type": "error",
+                                "data": {
+                                    "message": "Cannot load while a turn is running"
+                                },
+                            }
+                        )
+                        continue
+                    try:
+                        (
+                            connection_session_id,
+                            messages,
+                            connection_total_tokens,
+                            connection_tokens_estimated,
+                        ) = _load_conversation(store, agent, target_id, _server_name())
+                    except Exception as e:
+                        logger.exception("Failed to load session %s", target_id)
+                        await send({"type": "error", "data": {"message": str(e)}})
+                        continue
+                    prior_tokens = connection_total_tokens
+                    prior_estimated = connection_tokens_estimated
+                    await send(
+                        {
+                            "type": "loaded",
+                            "data": {"session_id": connection_session_id},
+                        }
+                    )
                 continue
 
             if action == "clear":
@@ -408,7 +497,7 @@ async def websocket_chat(websocket: WebSocket) -> None:
                                 0,
                                 False,
                                 todos=[],
-                                server=server_name,
+                                server=_server_name(),
                             )
                         except Exception as e:
                             logger.warning("Failed to clear persisted session: %s", e)
@@ -416,8 +505,10 @@ async def websocket_chat(websocket: WebSocket) -> None:
                         if new_id != target_id:
                             connection_session_id = new_id
                             await send(
-                                _session_created_frame(store, new_id, server_name)
+                                _session_created_frame(store, new_id, _server_name())
                             )
+                    connection_total_tokens = 0
+                    connection_tokens_estimated = False
                     await send({"type": "cleared", "data": {}})
                 continue
 

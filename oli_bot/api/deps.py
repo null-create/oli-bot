@@ -91,8 +91,8 @@ def reject_process_wide_session_binding(request: Request) -> None:
         )
 
 
-def get_operations(request: Request) -> ServiceOperations:
-    """Return the app-scoped command facade, adapting legacy test state."""
+def _get_app_operations(request: Request) -> ServiceOperations:
+    """Return the legacy app-scoped facade, adapting embedded test state."""
     cached = getattr(request.app.state, "operations", None)
     if (
         cached is None
@@ -118,8 +118,43 @@ def get_operations(request: Request) -> ServiceOperations:
                 upstream_manager=getattr(request.app.state, "upstream_manager", None),
                 settings_manager=getattr(request.app.state, "settings_manager", None),
             )
+        previous = getattr(request.app.state, "operations", None)
+        if previous is not None and previous.agent is cached.agent:
+            # Reconfiguration replaces app.state.config/agent references and
+            # must not silently reset the live conversation to [].
+            cached.messages = list(previous.messages)
+            cached.current_session_id = previous.current_session_id
+            cached.total_tokens = previous.total_tokens
+            cached.tokens_estimated = previous.tokens_estimated
         request.app.state.operations = cached
     return cached
+
+
+def get_operations(request: Request) -> ServiceOperations:
+    """Return app state or a lazy facade for the client's selected session.
+
+    ``OliClient`` identifies its current conversation with this header. The
+    facade loads inside ``mutate``'s lock, so management commands cannot save a
+    stale pre-turn snapshot or another WebSocket client's history.
+    """
+    operations = _get_app_operations(request)
+    session_id = request.headers.get("X-Oli-Session-ID")
+    if not session_id:
+        return operations
+    from ..service.operations import OperationNotFound
+    from ..sessions import _validate_session_id
+
+    try:
+        session_id = _validate_session_id(session_id)
+        if (
+            operations._require_store().load_session(operations.server_name, session_id)
+            is None
+        ):
+            raise OperationNotFound("Session not found")
+        return operations.for_session_reference(session_id)
+    except ValueError as exc:
+        status = 404 if isinstance(exc, OperationNotFound) else 400
+        raise HTTPException(status_code=status, detail=str(exc)) from exc
 
 
 def get_conversation_operations(request: Request) -> ServiceOperations:

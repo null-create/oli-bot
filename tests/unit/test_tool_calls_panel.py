@@ -27,20 +27,14 @@ async def test_tool_calls_group_collapses_and_counts_entries():
 
         panel.finish_tool_call("builtin__glob", "a.py")
         assert panel.title == "(1 tool call)"
-        details = "\n".join(
-            line.content
-            for line in app.query(".tool-calls-details")
-        )
+        details = "\n".join(line.content for line in app.query(".tool-calls-details"))
         assert "✓" in details
         assert "builtin__glob" in details
 
         panel.begin_tool_call("builtin__read_file", {"file_path": "a.py"})
         panel.finish_tool_call("builtin__read_file", "Error: boom")
         assert panel.title == "(2 tool calls)"
-        details = "\n".join(
-            line.content
-            for line in app.query(".tool-calls-details")
-        )
+        details = "\n".join(line.content for line in app.query(".tool-calls-details"))
         assert "✗" in details
         assert "Error: boom" not in details  # result bodies stay hidden unless DEBUG
 
@@ -66,6 +60,7 @@ def test_mark_interrupted_updates_running_entries_only():
     assert done["status"] == "done"
     assert "interrupted" in panel.title
 
+
 def test_tool_call_markup_escapes_untrusted_unclosed_tags():
     """Regression: rich.markup.escape misses unclosed tag-like tokens (no ']'),
     so truncated args/results like ``[foo='u…`` could break Rich parsing."""
@@ -83,7 +78,6 @@ def test_tool_call_markup_escapes_untrusted_unclosed_tags():
     details = panel._render_details()
     assert "builtin__run_command" in details
     assert "unterminated" in details
-
 
 
 class _FakeAgent:
@@ -110,7 +104,7 @@ class _FakeMCP:
 
 
 class _ResponseHost(OliBot):
-    """OliBot with only the state `_generate_response` touches, for wiring tests."""
+    """Minimal OliBot host for client-turn rendering wiring tests."""
 
     def __init__(self, events):
         from types import SimpleNamespace
@@ -147,6 +141,14 @@ class _ResponseHost(OliBot):
         self._sub_tree_timer = None
         self._voice_active = False
         self._voice_stop_event = None
+        self.current_session_id = ""
+        self.client = None
+        self.server = None
+        self._client_worker = None
+        self._turns = {}
+
+    async def on_mount(self) -> None:
+        pass
 
     def compose(self) -> ComposeResult:
         from textual.containers import VerticalScroll
@@ -171,35 +173,62 @@ class _ResponseHost(OliBot):
     def _save_session(self):
         pass
 
+    def _role_color(self, _role):
+        return "green"
 
-async def test_generate_response_groups_multiple_tool_calls():
-    from oli_bot.agent import (
-        AssistantResponse,
-        Done,
-        StreamChunk,
-        ToolCallExecuting,
-        ToolCallResult,
-    )
+    def _role_icon(self, _role):
+        return "●"
 
-    events = [
-        StreamChunk("thinking out loud"),
-        AssistantResponse("thinking out loud"),
-        ToolCallExecuting("builtin__glob", {"pattern": "*.py"}),
-        ToolCallResult("builtin__glob", "a.py"),
-        ToolCallExecuting("builtin__glob", {"pattern": "*.txt"}),
-        ToolCallResult("builtin__glob", "b.txt"),
-        Done(full_text="thinking out loud", activity={}),
-    ]
-    app = _ResponseHost(events)
+    def _flat(self, content, _title):
+        return content
+
+    def _format_timestamp(self, _timestamp):
+        return ""
+
+    def update_header(self):
+        pass
+
+    def notify(self, *_args, **_kwargs):
+        pass
+
+    async def _turn_finished(self, _stream, _event):
+        pass
+
+
+async def test_client_turn_stream_groups_multiple_tool_calls():
+    from oli_bot.client import ClientEvent
+    from oli_bot.stream import TurnStream
+
+    app = _ResponseHost([])
     async with app.run_test() as pilot:
-        app._response_worker = app._generate_response()
-        await pilot.pause()
-        await app._response_worker.wait()
+        stream = TurnStream(app, 1, 0)
+        await stream.start()
+        for event in [
+            ClientEvent("text_chunk", {"text": "thinking out loud"}, 1),
+            ClientEvent("assistant_response", {"content": "thinking out loud"}, 1),
+            ClientEvent(
+                "tool_call_executing",
+                {"name": "builtin__glob", "parameters": {"pattern": "*.py"}},
+                1,
+            ),
+            ClientEvent(
+                "tool_call_result", {"name": "builtin__glob", "result": "a.py"}, 1
+            ),
+            ClientEvent(
+                "tool_call_executing",
+                {"name": "builtin__glob", "parameters": {"pattern": "*.txt"}},
+                1,
+            ),
+            ClientEvent(
+                "tool_call_result", {"name": "builtin__glob", "result": "b.txt"}, 1
+            ),
+            ClientEvent("done", {"full_text": "thinking out loud", "activity": {}}, 1),
+        ]:
+            await stream.handle(event)
         await pilot.pause()
         panels = list(app.query(ToolCallsPanel))
         assert len(panels) == 1
         assert panels[0].count == 2
         assert panels[0].title == "(2 tool calls)"
-        # Tool calls must not be rendered as individual log rows any more.
         for widget in app.query("Static.message"):
             assert "builtin__glob" not in str(widget.content)

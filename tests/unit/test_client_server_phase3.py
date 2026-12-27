@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+import aiohttp
 import pytest
 
 from oli_bot.api.__main__ import apply_cli_overrides, build_arg_parser
@@ -316,6 +318,45 @@ async def test_restart_closes_previous_log_and_atexit_registration(tmp_path):
     assert server._process is second
     assert server._atexit_registered is True
     await server.stop()
+
+
+@pytest.mark.asyncio
+async def test_reader_keeps_root_turn_id_across_inner_done_and_control_frames():
+    client = OliClient("http://127.0.0.1:9999", "token")
+    client._active_turn_id = 7
+    frames = [
+        {"type": "done", "data": {"task_id": "inner", "full_text": "safe"}},
+        {"type": "text_chunk", "data": {"text": "root"}},
+        {"type": "permission_request", "data": {"id": "p"}},
+        {"type": "error", "data": {"message": "after prompt"}},
+        {"type": "done", "data": {"full_text": "root"}},
+        {"type": "text_chunk", "data": {"text": "late"}},
+    ]
+    messages = [
+        SimpleNamespace(type=aiohttp.WSMsgType.TEXT, data=json.dumps(frame))
+        for frame in frames
+    ]
+
+    class Socket:
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            if not messages:
+                raise StopAsyncIteration
+            return messages.pop(0)
+
+    client._ws = Socket()
+    client._closed = True  # avoid synthetic disconnect events in this unit test
+    await client._read_frames()
+    events = []
+    while not client._queue.empty():
+        event = client._queue.get_nowait()
+        if event is not None:
+            events.append(event)
+
+    assert [event.turn_id for event in events] == [7, 7, 0, 7, 7, 7]
+    assert client.active_turn_id is None
 
 
 @pytest.mark.asyncio

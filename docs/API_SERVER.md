@@ -196,11 +196,17 @@ asyncio.run(main())
 
 `send` returns a locally assigned turn ID and permits one active turn per
 connection. `events()` has one consumer. The client also exposes `interrupt`,
-`clear`, `respond_permission`, `respond_question`, `collect`, and typed methods
-for status, mode/model/server, config, profile, session, MCP, workspace,
+`load`, `clear`, `respond_permission`, `respond_question`, `collect`, and typed
+methods for status, mode/model/server, config, profile, session, MCP, workspace,
 offline, and dry-run operations. `PrivateServer(..., cwd=...)` defaults to the
 caller's current directory so the server derives its default workspace there.
-The existing Textual TUI remains in-process until phase 4.
+
+The Textual TUI now uses this client/private-server path exclusively. It owns
+rendering and interaction only; the subprocess owns the agent, tools, backend,
+MCP children, and persisted sessions. Mutating typed-client REST requests send
+`X-Oli-Session-ID` with the selected session. The server loads that conversation
+inside the mutation's process-wide lock, preventing stale snapshots and
+cross-client history overwrites. Read-only requests do not require the header.
 
 ## Architecture
 
@@ -211,8 +217,9 @@ The existing Textual TUI remains in-process until phase 4.
 - **Shared service runtime** — `ServiceRuntime` (in `oli_bot/service/runtime.py`)
   builds the single process-private `Agent`, backend, tool registrations, MCP
   wiring, profile, optional pool, upstream server selection and stores once (by
-  `main()` or the app lifespan's `init_state()`). The TUI uses the same runtime
-  class in-process. `TurnRunner` owns turn execution and history/persistence;
+  `main()` or the app lifespan's `init_state()`). The TUI reaches this runtime
+  through its private server rather than constructing it in-process.
+  `TurnRunner` owns turn execution and history/persistence;
   this package only translates its events to REST/SSE/WebSocket frames.
 - **Serialized runs** — the shared `Agent` is not concurrent-safe, so in-flight
   `Agent.process()` runs are serialized process-wide with an `asyncio.Lock` held
@@ -409,11 +416,15 @@ A stateful WebSocket for real-time browser UIs. The server maintains a
 per-connection `messages` history in the active upstream server's session
 namespace (with a legacy `default` fallback for embedders that install a bare
 agent without `ServiceRuntime`), so a client sends each next user turn as
-`{"content": "..."}` and receives every `AgentEvent` back as a typed JSON frame.
-`{"action": "clear"}` resets the per-connection history.
+`{"content": "...", "session_id": "..."}` and receives every `AgentEvent` back
+as a typed JSON frame. `{"action": "load", "session_id": "..."}` replaces the
+per-connection history from a saved session without erasing it and replies with
+`loaded`; `{"action": "clear"}` resets and persists empty history.
 `{"action": "interrupt"}` cancels the in-flight turn: the server emits an
 `interrupted` frame followed by `done`, and rolls the partial user turn back out
-of the history so the client can resubmit it.
+of the history so the client can resubmit it. Root `done` is sent only after
+session persistence completes, so an immediate `GET /v1/sessions/{id}` observes
+the completed turn.
 
 The server sends a `{"type": "connected"}` frame on accept, then one frame per
 inbound message:
@@ -430,6 +441,7 @@ inbound message:
 | `error`               | `{"message": "..."}`                                           |
 | `interrupted`         | `{"full_text": "..."}` — partial text when a turn is interrupted |
 | `done`                | `{"full_text": "...", "interrupted": true?}` — run finished     |
+| `loaded`              | `{"session_id": "..."}` — non-destructive rebind reply         |
 | `cleared`             | `{}` — history reset (reply to `action: clear`)                |
 | `permission_request`  | `{"id", "description", "options", "default", "timeout"}` — reply required |
 | `permission_timeout`  | `{"id"}` — the prompt timed out and resolved to deny           |
@@ -576,6 +588,12 @@ The management API exposes the TUI's shared command operations without importing
 the TUI. All mutations acquire the same process-wide lock as an active turn.
 Operations that change global agent/runtime state reject a `session_id` query
 parameter with HTTP 400 instead of silently applying to the wrong conversation.
+The typed Python client instead identifies its selected conversation with the
+`X-Oli-Session-ID` header on mutating requests. The server validates that ID in
+the active upstream namespace and returns a lazy session-scoped facade; history
+is loaded only after the mutation acquires the process turn lock. This is the
+mechanism the TUI uses to preserve its latest WebSocket-persisted turn across
+management commands while keeping different clients' histories isolated.
 
 | Method and path | Operation |
 | --- | --- |
@@ -603,7 +621,8 @@ parameter with HTTP 400 instead of silently applying to the wrong conversation.
 `?session_id=<full-id>` to inspect or clear a specific persisted conversation.
 Session path IDs remain full IDs; the shared operation layer additionally
 supports unique prefixes for TUI-style command use. Deleting the active session
-creates a fresh session without recreating the deleted file.
+creates a fresh session without recreating the deleted file and returns its ID
+as `session_id` alongside `deleted`.
 
 ### `GET/PUT /v1/config`
 

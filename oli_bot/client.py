@@ -190,6 +190,13 @@ class OliClient:
 
     async def _read_frames(self) -> None:
         turn_id = 0
+        control_types = {
+            "connected",
+            "cleared",
+            "loaded",
+            "permission_request",
+            "question_request",
+        }
         try:
             assert self._ws is not None
             async for message in self._ws:
@@ -209,14 +216,17 @@ class OliClient:
                             ClientEvent("error", {"message": str(exc)}, turn_id)
                         )
                         continue
-                    if frame_type in ("connected", "cleared"):
+                    if frame_type in control_types:
                         event_turn_id = 0
                     else:
+                        # Keep the local ID sticky until root done. Inner
+                        # sub-agent done frames carry task_id and must not end
+                        # the root turn or cause later frames to use turn 0.
                         turn_id = self._active_turn_id or turn_id
                         event_turn_id = turn_id
                     event = ClientEvent(frame_type, data, event_turn_id)
                     await self._queue.put(event)
-                    if frame_type == "done":
+                    if frame_type == "done" and not data.get("task_id"):
                         if self._active_turn_id == turn_id:
                             self._active_turn_id = None
                 elif message.type == aiohttp.WSMsgType.ERROR:
@@ -323,6 +333,10 @@ class OliClient:
             payload["session_id"] = selected_session
         await self._send_json(payload)
 
+    async def load(self, session_id: str) -> None:
+        """Replace socket history from a saved session without erasing it."""
+        await self._send_json({"action": "load", "session_id": session_id})
+
     async def respond_permission(self, request_id: str, decision: str) -> None:
         if decision not in ("once", "session", "deny"):
             raise ValueError("decision must be 'once', 'session', or 'deny'")
@@ -371,11 +385,17 @@ class OliClient:
         if self._session is None:
             raise ClientConnectionError("HTTP session is not connected")
         try:
+            headers = (
+                {"X-Oli-Session-ID": self.session_id}
+                if self.session_id and method in {"POST", "PUT", "PATCH", "DELETE"}
+                else None
+            )
             async with self._session.request(
                 method,
                 f"{self.base_url}{path}",
                 json=dict(body) if body is not None else None,
                 params=dict(params) if params else None,
+                headers=headers,
             ) as response:
                 text = await response.text()
                 if not 200 <= response.status < 300:
@@ -492,6 +512,12 @@ class OliClient:
 
     async def create_profile(self, name: str) -> JsonObject:
         return await self._request("POST", "/v1/profiles", body={"name": name})
+
+    async def allow_profile_mcp(self, profile: str, server: str) -> JsonObject:
+        return await self._request(
+            "PUT",
+            f"/v1/profiles/{quote(profile, safe='')}/mcp/{quote(server, safe='')}",
+        )
 
     async def list_sessions(self) -> list[JsonObject]:
         result = await self._request("GET", "/v1/sessions")

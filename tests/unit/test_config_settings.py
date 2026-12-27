@@ -416,29 +416,22 @@ def test_runtime_settings_sync_covers_all_appconfig_fields(tmp_path):
         api_profile="analyst",
         api_mode="ask",
     )
-    server_manager = UpstreamManager(config_path=str(tmp_path / "hosts.json"))
-    server_manager.servers.append(
-        HostConfig(name="test", url="http://localhost:11434", active=True)
-    )
+    from oli_bot.remote import flat_to_nested, nested_to_flat
 
-    bot = object.__new__(OliBot)
-    bot.settings_manager = mgr
-    bot.config = cfg
-    bot.settings = mgr.get_defaults()
-    bot.settings["workspace"]["max_workspaces"] = 37
-    bot.settings["session"]["auto_save"] = False
-    bot.settings["session"]["resume_prompt"] = False
-    bot.upstream_manager = server_manager
+    settings = mgr.from_appconfig(cfg)
+    settings["workspace"]["max_workspaces"] = 37
+    settings["session"]["auto_save"] = False
+    settings["session"]["resume_prompt"] = False
+    flat = nested_to_flat(settings)
+    round_tripped = flat_to_nested(flat, settings)
 
-    bot._sync_settings_from_runtime()
-
-    reloaded = mgr.to_appconfig(bot.settings)
+    reloaded = mgr.to_appconfig(round_tripped)
     for field_name in AppConfig.model_fields:
         assert getattr(reloaded, field_name) == getattr(
             cfg, field_name
-        ), f"Field {field_name} was omitted by OliBot._sync_settings_from_runtime"
-    assert bot.settings["workspace"] == {"max_workspaces": 37}
-    assert bot.settings["session"] == {
+        ), f"Field {field_name} was omitted by remote settings conversion"
+    assert round_tripped["workspace"] == {"max_workspaces": 37}
+    assert round_tripped["session"] == {
         "auto_save": False,
         "resume_prompt": False,
         "default_profile": "default",

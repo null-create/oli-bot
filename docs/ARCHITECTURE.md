@@ -17,29 +17,33 @@ flowchart TD
     TUI["TUI Display<br/>- Markdown rendering<br/>- Streaming updates<br/>- Status indicators"]
     SessionStore["Session Persistence<br/>~/.config/oli/sessions/<br/>(JSON + metadata)"]
 
-    User --> Chat --> Service --> AgentNode
+    Private["PrivateServer subprocess<br/>loopback port + random token"]
+    API["oli-server API<br/>REST + stateful WS /v1/chat"]
+
+    User --> Chat -->|"OliClient: REST commands + WS frames"| API
+    Private -->|"spawn + supervise"| API
+    API --> Service --> AgentNode
     AgentNode --> Tools
     AgentNode --> Perm
     Tools --> Backend
     Backend --> Ollama
     Backend --> OpenAI
     Backend --> HF
-    Ollama -->|"Response Stream"| TUI
-    OpenAI -->|"Response Stream"| TUI
-    HF -->|"Response Stream"| TUI
-    TUI -->|"Storage"| SessionStore
+    API -->|"text/tool/permission/question/sub-agent frames"| Chat
+    Chat --> TUI
+    Service -->|"session JSON"| SessionStore
 ```
 
 ---
 
-## Private client/server path (phase 3)
+## Private client/server path
 
-The typed client and private server are available alongside the current
-in-process TUI; phase 4 will move the TUI onto this path.
+The Textual TUI uses this path exclusively. It starts and supervises a private
+loopback-only `oli-server`; it does not construct a second local agent/runtime.
 
 ```mermaid
 flowchart LR
-    Frontend["Frontend<br/>OliClient / future Textual client"]
+    Frontend["Textual frontend<br/>chat.py + commands.py + stream.py<br/>OliClient"]
     Private["PrivateServer<br/>free loopback port + random token<br/>health wait + process-group cleanup"]
     API["oli-server subprocess<br/>FastAPI REST + WS /v1/chat"]
     Runtime["ServiceRuntime / TurnRunner<br/>shared agent, tools, MCP, sessions"]
@@ -54,8 +58,21 @@ flowchart LR
 ```
 
 `ClientEvent.turn_id` is local to the client and lets the frontend ignore late
-frames from an interrupted turn. The server remains the sole owner of the
+frames from an interrupted turn. Inner sub-agent `done` frames carry `task_id`
+and do not clear the root turn ID. The server remains the sole owner of the
 agent, tool execution, workspace, MCP children, and persisted sessions.
+
+The WebSocket `load` action rebinds a connection to a saved session without
+erasing it; `clear` remains destructive. Root `done` is emitted after session
+persistence, so the TUI can immediately reload authoritative history and usage.
+Startup and reconnect pump events while awaiting `loaded`/`cleared`
+acknowledgements, avoiding a single-consumer deadlock.
+
+For management mutations, `OliClient` sends `X-Oli-Session-ID`. The server
+creates a lazy connection-scoped `ServiceOperations` facade and loads that
+session only after acquiring the process turn lock. This lets mode, profile,
+session, and server commands preserve the latest socket-persisted history
+without sharing mutable conversation state between WebSocket clients.
 
 ## Data Flow Diagram
 
@@ -283,9 +300,9 @@ message.
 ## Voice Mode Loop
 
 `/voice` toggles a background `@work(exclusive=False)` worker (`_run_voice_loop`)
-that runs alongside the normal `_generate_response` worker. All audio I/O is
-blocking and offloaded via `asyncio.to_thread` so the Textual event loop never
-stalls. Everything is local — no network calls.
+that feeds transcribed text into the same client outgoing queue as typed input.
+All audio I/O is blocking and offloaded via `asyncio.to_thread` so the Textual
+event loop never stalls. Everything is local — no network calls.
 
 ```mermaid
 flowchart TD
@@ -301,8 +318,8 @@ flowchart TD
     Res{"audio_path or None"}
     Trans["engine.transcribe(audio_path)<br/>(faster-whisper)"]
     Msg["_handle_user_message(text)"]
-    Pipe["normal chat pipeline<br/>(_generate_response, tool loop)"]
-    Poll["poll self.agent.generating until False"]
+    Pipe["normal client pipeline<br/>(outgoing queue + server tool loop)"]
+    Poll["poll _response_active() until False"]
     Speak["engine.speak(last_assistant_message)<br/>(Piper TTS)"]
 
     V --> H
