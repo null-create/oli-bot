@@ -34,6 +34,27 @@ def get_config(request: Request) -> AppConfig:
     return request.app.state.config
 
 
+def get_session_server(request: Request) -> str:
+    """Return the active upstream namespace for the current shared runtime."""
+    runtime = getattr(request.app.state, "runtime", None)
+    if (
+        runtime is not None
+        and getattr(runtime, "agent", None) is request.app.state.agent
+    ):
+        return runtime.server_name
+    return "default"
+
+
+def get_ws_session_server(websocket: WebSocket) -> str:
+    runtime = getattr(websocket.app.state, "runtime", None)
+    if (
+        runtime is not None
+        and getattr(runtime, "agent", None) is websocket.app.state.agent
+    ):
+        return runtime.server_name
+    return "default"
+
+
 def get_workspace_manager(request: Request) -> WorkspaceManager:
     """Return the process-wide ``WorkspaceManager`` (recent workspace list).
 

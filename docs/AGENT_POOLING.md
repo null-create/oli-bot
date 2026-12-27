@@ -9,7 +9,7 @@ command line or by setting `OLI_USE_AGENT_POOL=true`.
 
 ## How it works
 
-At startup, `chat.py` builds an `AgentPool` from `agents.yaml`. An explicit
+At startup, the shared `ServiceRuntime` builds an `AgentPool` from `agents.yaml` for either the TUI or API. An explicit
 path comes from the `agents_yaml` config field (`OLI_AGENTS_YAML` env var, a
 `.env` line, `settings.json` `model_params.agents_yaml`, or the `/config`
 screen). Otherwise the file is auto-located from (in order) the package dir

@@ -160,10 +160,12 @@ with the same `OLI_*` env vars / `settings.json` the TUI uses.
   `messages` history and is answered with a complete completion, mirroring real
   OpenAI semantics. The server does not persist conversation state between
   requests.
-- **Shared agent** — a single process-private `Agent` (backend, tool
-  registrations, MCP wiring, profile) is built once (by `main()` or the app
-  lifespan's `init_state()`) and reused across requests, so connections are
-  never rebuilt per call.
+- **Shared service runtime** — `ServiceRuntime` (in `oli_bot/service/runtime.py`)
+  builds the single process-private `Agent`, backend, tool registrations, MCP
+  wiring, profile, optional pool, upstream server selection and stores once (by
+  `main()` or the app lifespan's `init_state()`). The TUI uses the same runtime
+  class in-process. `TurnRunner` owns turn execution and history/persistence;
+  this package only translates its events to REST/SSE/WebSocket frames.
 - **Serialized runs** — the shared `Agent` is not concurrent-safe, so in-flight
   `Agent.process()` runs are serialized process-wide with an `asyncio.Lock` held
   across `await` points. Concurrent requests queue. (A threading lock would not
@@ -353,7 +355,9 @@ for chunk in stream:
 ### `WS /v1/chat`
 
 A stateful WebSocket for real-time browser UIs. The server maintains a
-per-connection `messages` history, so a client sends each next user turn as
+per-connection `messages` history in the active upstream server's session
+namespace (with a legacy `default` fallback for embedders that install a bare
+agent without `ServiceRuntime`), so a client sends each next user turn as
 `{"content": "..."}` and receives every `AgentEvent` back as a typed JSON frame.
 `{"action": "clear"}` resets the per-connection history.
 `{"action": "interrupt"}` cancels the in-flight turn: the server emits an

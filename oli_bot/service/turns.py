@@ -1,0 +1,383 @@
+"""UI-independent turn execution, history maintenance, and persistence."""
+
+from __future__ import annotations
+
+import asyncio
+import inspect
+import logging
+from datetime import datetime, timezone
+from typing import Any, AsyncIterator, Callable, List, Optional
+
+from ..activity import attach_turn_activity
+from ..agent import Agent, sanitize_tool_history
+from ..models import AssistantResponse, Done, Message, StreamChunk, UsageEvent
+from ..sessions import ConversationStore, _message_from_dict
+from .dispatch import (
+    get_active_confirm,
+    reset_active_confirm,
+    reset_active_session,
+    set_active_confirm,
+    set_active_session,
+)
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_SESSION_SERVER = "default"
+
+
+def utc_timestamp() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+async def resolve_tools(agent: Agent, mcp_manager: Any = None) -> Optional[List[dict]]:
+    """Resolve the tool surface for the agent's current mode."""
+    manager = mcp_manager or agent.mcp_manager
+    if agent.mode == "agent":
+        return await manager.get_available_tools()
+    if agent.mode == "ask":
+        return await manager.get_readonly_tools()
+    if agent.mode == "plan":
+        return await manager.get_plan_tools()
+    return None
+
+
+def prune_history(messages: List[Message], max_messages: int) -> List[Message]:
+    """Prune old turns without retaining a partial tool-call sequence."""
+    if len(messages) <= max_messages:
+        return messages
+    system = [m for m in messages if m.role == "system"]
+    rest = [m for m in messages if m.role != "system"]
+    keep_count = max(0, max_messages - len(system))
+    if not rest or keep_count == 0:
+        return sanitize_tool_history(system)
+    start = max(0, len(rest) - keep_count)
+    while start > 0 and rest[start].role != "user":
+        start -= 1
+    return sanitize_tool_history(system + rest[start:])
+
+
+def timestamp_new_messages(
+    messages: List[Message], start: int, timestamp: str | None = None
+) -> None:
+    """Timestamp messages synced back by ``Agent.process`` during a turn."""
+    ts = timestamp or utc_timestamp()
+    for message in messages[start:]:
+        if message.timestamp is None:
+            message.timestamp = ts
+
+
+def rollback_turn(
+    messages: List[Message], *, user_index: int | None, user_text: str
+) -> bool:
+    """Remove a partial turn only if its original user message is still present."""
+    if (
+        user_index is None
+        or not 0 <= user_index < len(messages)
+        or messages[user_index].role != "user"
+        or messages[user_index].content != user_text
+    ):
+        return False
+    del messages[user_index:]
+    return True
+
+
+def save_conversation(
+    store: ConversationStore,
+    agent: Agent,
+    server: str,
+    session_id: str,
+    messages: List[Message],
+    total_tokens: int,
+    tokens_estimated: bool,
+    todos: Optional[List[dict]] = None,
+) -> str:
+    """Persist a conversation in the active upstream server's namespace."""
+    return store.save_session(
+        server=server or DEFAULT_SESSION_SERVER,
+        session_id=session_id,
+        messages=messages,
+        model=str(agent.backend.model or ""),
+        profile=agent.profile_name or "",
+        total_tokens=total_tokens,
+        tokens_estimated=tokens_estimated,
+        todos=todos,
+    )
+
+
+def create_conversation(store: ConversationStore, agent: Agent, server: str) -> str:
+    return store.create_session(
+        server=server or DEFAULT_SESSION_SERVER,
+        model=str(agent.backend.model or ""),
+        profile=agent.profile_name or "",
+        system_prompt=agent.system_prompt or "",
+    )
+
+
+def load_conversation(
+    store: ConversationStore,
+    agent: Agent,
+    session_id: str,
+    server: str = DEFAULT_SESSION_SERVER,
+) -> tuple[str, List[Message], int, bool]:
+    """Load messages and totals, creating a fresh session when necessary."""
+    data = store.load_session(server or DEFAULT_SESSION_SERVER, session_id)
+    if data is None:
+        new_id = create_conversation(store, agent, server)
+        return new_id, [], 0, False
+    messages = sanitize_tool_history(
+        [_message_from_dict(m) for m in data.get("messages", [])]
+    )
+    return (
+        session_id,
+        messages,
+        int(data.get("total_tokens") or 0),
+        bool(data.get("total_tokens_estimated")),
+    )
+
+
+async def _call_callback(callback, value) -> None:
+    if callback is None:
+        return
+    result = callback(value)
+    if inspect.isawaitable(result):
+        await result
+
+
+class TurnRunner:
+    """Run one turn and own its shared history/lifecycle side effects.
+
+    Frontends consume ``stream`` and render/translate the yielded agent events.
+    The runner deliberately has no Textual, Rich, HTTP, or WebSocket imports.
+    """
+
+    def __init__(
+        self,
+        agent: Agent,
+        messages: List[Message],
+        *,
+        config: Any,
+        mcp_manager: Any = None,
+        user_index: int | None = None,
+        user_text: str = "",
+        prior_tokens: int = 0,
+        prior_estimated: bool = False,
+        store: ConversationStore | None = None,
+        server_name: str = DEFAULT_SESSION_SERVER,
+        session_id: str = "",
+        persist: bool = False,
+        todos: Optional[List[dict]] = None,
+        on_todos: Optional[Callable[[List[dict]], Any]] = None,
+        on_todo_frame: Optional[Callable[[dict], Any]] = None,
+        on_warnings: Optional[Callable[[List[str]], Any]] = None,
+        on_session_created: Optional[Callable[[str], Any]] = None,
+        persist_on_error: bool = True,
+        todos_provider: Optional[Callable[[], List[dict]]] = None,
+        interrupt_check: Optional[Callable[[], bool]] = None,
+        usage_provider: Optional[Callable[[], tuple[int, bool]]] = None,
+        on_usage: Optional[Callable[[tuple[int, bool]], Any]] = None,
+    ) -> None:
+        self.agent = agent
+        self.mcp_manager = mcp_manager or getattr(agent, "mcp_manager", None)
+        self.messages = messages
+        self.config = config
+        self.user_index = user_index
+        self.user_text = user_text
+        self.total_tokens = prior_tokens
+        self.tokens_estimated = prior_estimated
+        self.store = store
+        self.server_name = server_name or DEFAULT_SESSION_SERVER
+        self.session_id = session_id
+        self.persist = persist
+        self.todos = list(todos or [])
+        self.on_todos = on_todos
+        self.on_todo_frame = on_todo_frame
+        self.on_warnings = on_warnings
+        self.on_session_created = on_session_created
+        self.persist_on_error = persist_on_error
+        self.todos_provider = todos_provider
+        self.interrupt_check = interrupt_check
+        self.usage_provider = usage_provider
+        self.on_usage = on_usage
+        self.partial_text = ""
+        self.assistant_timestamp: str | None = None
+        self.completed = False
+
+    async def _drain_todos(self) -> None:
+        pending = getattr(self.mcp_manager, "pending_todos", None)
+        if not pending:
+            return
+        while pending:
+            data = pending.pop(0)
+            if "task_id" not in data:
+                self.todos = list(data.get("todos") or [])
+                await _call_callback(self.on_todos, self.todos)
+            await _call_callback(self.on_todo_frame, data)
+
+    async def _drain_warnings(self) -> None:
+        if self.on_warnings is None:
+            return
+        pop = getattr(self.mcp_manager, "pop_warnings", None)
+        if pop is None:
+            return
+        warnings = list(pop())
+        if warnings:
+            await _call_callback(self.on_warnings, warnings)
+
+    def _finish_done(self, event: Done, turn_start: int) -> None:
+        timestamp_new_messages(self.messages, turn_start, self.assistant_timestamp)
+        if event.full_text:
+            already_appended = (
+                len(self.messages) > turn_start
+                and self.messages[-1].role == "assistant"
+                and not self.messages[-1].tool_calls
+                and self.messages[-1].content == event.full_text
+            )
+            if not already_appended:
+                self.messages.append(
+                    Message(
+                        role="assistant",
+                        content=event.full_text,
+                        timestamp=self.assistant_timestamp or utc_timestamp(),
+                    )
+                )
+        attach_turn_activity(self.messages, turn_start, event.activity)
+        self.completed = True
+
+    def _prune(self) -> None:
+        pruned = prune_history(self.messages, self.config.max_messages)
+        if pruned is not self.messages:
+            self.messages[:] = pruned
+
+    async def _persist(self) -> None:
+        if not self.persist or self.store is None or not self.session_id:
+            return
+        if self.todos_provider is not None:
+            self.todos = list(self.todos_provider())
+        if self.usage_provider is not None:
+            self.total_tokens, self.tokens_estimated = self.usage_provider()
+        try:
+            saved = save_conversation(
+                self.store,
+                self.agent,
+                self.server_name,
+                self.session_id,
+                self.messages,
+                self.total_tokens,
+                self.tokens_estimated,
+                self.todos,
+            )
+            if inspect.isawaitable(saved):
+                new_id = await saved
+            else:
+                new_id = saved
+            if new_id != self.session_id:
+                self.session_id = new_id
+                await _call_callback(self.on_session_created, new_id)
+        except Exception as exc:
+            logger.warning("Failed to persist session %s: %s", self.session_id, exc)
+        finally:
+            if self.on_usage is not None:
+                await _call_callback(
+                    self.on_usage, (self.total_tokens, self.tokens_estimated)
+                )
+
+    def _rollback(self) -> None:
+        if self.user_index is not None:
+            rollback_turn(
+                self.messages,
+                user_index=self.user_index,
+                user_text=self.user_text,
+            )
+
+    async def stream(
+        self,
+        confirm_callback: Callable[[str], Any] | None = None,
+        *,
+        lock: asyncio.Lock | None = None,
+    ) -> AsyncIterator[Any]:
+        """Yield agent events while holding the optional process-wide lock."""
+        confirm = confirm_callback or get_active_confirm()
+        turn_start = len(self.messages)
+        token = None
+        session_token = None
+        agen = None
+        cancelled = False
+        interrupt_requested = False
+        try:
+            if lock is None:
+                lock = asyncio.Lock()
+            async with lock:
+                token = set_active_confirm(confirm)
+                session_token = set_active_session(self.session_id)
+                try:
+                    tools = await resolve_tools(self.agent, self.mcp_manager)
+                except Exception as exc:
+                    logger.warning("Failed to list tools: %s", exc)
+                    tools = None
+                await self._drain_warnings()
+                agen = self.agent.process(
+                    self.messages, tools=tools, confirm_callback=confirm
+                )
+                try:
+                    async for event in agen:
+                        if self.interrupt_check is not None and self.interrupt_check():
+                            interrupt_requested = True
+                            break
+                        if isinstance(event, UsageEvent):
+                            self.total_tokens += event.usage.total_tokens
+                            self.tokens_estimated = (
+                                self.tokens_estimated or event.usage.estimated
+                            )
+                        elif isinstance(event, StreamChunk):
+                            self.partial_text += event.text
+                            if self.assistant_timestamp is None:
+                                self.assistant_timestamp = utc_timestamp()
+                        elif isinstance(event, AssistantResponse):
+                            self.partial_text = ""
+                            self.assistant_timestamp = None
+                        elif isinstance(event, Done):
+                            self._finish_done(event, turn_start)
+                        yield event
+                        await self._drain_todos()
+                finally:
+                    if agen is not None:
+                        try:
+                            await agen.aclose()
+                        except (RuntimeError, asyncio.CancelledError):
+                            logger.debug("Async generator close after interrupt failed")
+        except asyncio.CancelledError:
+            cancelled = True
+            self._rollback()
+            raise
+        finally:
+            if session_token is not None:
+                reset_active_session(session_token)
+            if token is not None:
+                reset_active_confirm(token)
+            try:
+                interrupted = cancelled or interrupt_requested
+                if self.interrupt_check is not None and self.interrupt_check():
+                    interrupted = True
+                if interrupted and not cancelled:
+                    self._rollback()
+                if not interrupted:
+                    if self.completed:
+                        self._prune()
+                    if self.completed or self.persist_on_error:
+                        await self._persist()
+            except asyncio.CancelledError:
+                # Cancellation can arrive after the last event while session
+                # creation/persistence callbacks are still running.
+                self._rollback()
+                raise
+
+    async def run(
+        self,
+        confirm_callback: Callable[[str], Any] | None = None,
+        on_event: Callable[[Any], Any] | None = None,
+        *,
+        lock: asyncio.Lock | None = None,
+    ) -> None:
+        """Convenience collector for non-UI callers and characterization tests."""
+        async for event in self.stream(confirm_callback, lock=lock):
+            await _call_callback(on_event, event)

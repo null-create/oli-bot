@@ -51,19 +51,12 @@ from textual.widgets import (
     Tree,
 )
 
-from .backends import Message, create_model_backend
-from .activity import attach_turn_activity
+from .backends import Message
 from .agent import (
-    Agent,
-    AgentPool,
     AssistantResponse,
     Done as AgentDone,
     Error as AgentError,
     StreamChunk,
-    register_dispatch_tool,
-    run_agent_dispatch,
-    stream_sub_agent_run,
-    prepare_dispatch_runs,
     sanitize_tool_history,
     ThinkingChunk,
     ToolCallExecuting,
@@ -72,18 +65,19 @@ from .agent import (
 
 from .config import configs
 from .models import SubAgentRun, TokenCount, UsageEvent
-from .tools.manager import BuiltinToolManager
-from .mcp_client import MCPClientManager
 from .backends.upstream_manager import UpstreamManager
-from .sessions import (
-    SCOPE_WORKSPACE_SENSITIVE,
-    Session,
-    ConversationStore,
-    WorkspaceManager,
-    _message_from_dict,
-    is_sensitive_path,
-)
+from .sessions import SCOPE_WORKSPACE_SENSITIVE
 from .settings import SettingsManager
+from .service.runtime import create_runtime
+from .service.dispatch import make_dispatch_handler
+from .service.turns import (
+    TurnRunner,
+    create_conversation,
+    load_conversation,
+    rollback_turn,
+    save_conversation,
+    utc_timestamp,
+)
 from .screens import (
     ModelPicker,
     ServerListScreen,
@@ -399,90 +393,27 @@ class OliBot(App):
         self.settings_manager = SettingsManager()
         self.settings = self.settings_manager.load()
         self.config = self.settings_manager.to_appconfig(self.settings)
-        if dry_run:
-            self.config.dry_run = True
-        if use_pool:
-            self.config.use_agent_pool = True
-        self.model_size: str = "large"
-        self.upstream_manager = UpstreamManager()
-        self.upstream_manager.seed_default(base_url)
-        active = self.upstream_manager.get_active()
-        effective_url = active.url if active else base_url
-
-        cli_model = model
-        if (
-            cli_model is None
-            and active
-            and active.default_model
-            and self.config.backend == "ollama"
-        ):
-            cli_model = active.default_model
-        if cli_model is not None:
-            self.config.openai_model = cli_model
-            self.config.ollama_model = cli_model
-            self.config.huggingface_model = cli_model
-            self.config.transformers_model = cli_model
-
-        self.backend = create_model_backend(
-            effective_url, self.config.backend.lower(), cli_model, config=self.config
+        self.runtime = create_runtime(
+            self.config,
+            mode="agent",
+            profile=profile,
+            base_url=base_url,
+            model=model,
+            dry_run=dry_run,
+            use_pool=use_pool,
         )
-        if self.backend.model is None or not self.backend.model:
-            self.backend.model = self._get_large_model() or None
+        self._sync_runtime_aliases()
+        self.runtime.dispatch_confirm = self._permission_callback
+        self.runtime.dispatch_session_id = lambda: self.current_session_id
+        self.runtime.dispatch_on_runs = self._dispatch_started
+        self.runtime.dispatch_on_finish = self._dispatch_finished
+        if self.runtime.agent_pool is not None:
+            self._register_dispatch_tool()
         self.messages: list[Message] = []
         self.total_tokens = 0
         self.tokens_estimated = False
         self.context_tokens = 0
         self.context_estimated = False
-        cwd = Path.cwd()
-        if is_sensitive_path(cwd):
-            self.session = Session(workspace=None)
-            self._cwd_sensitive = True
-        else:
-            self.session = Session(workspace=cwd)
-            self._cwd_sensitive = False
-
-        self._builtin_tools = BuiltinToolManager(
-            session=self.session,
-            backend=self.backend,
-            config=self.config,
-        )
-        self.mcp_manager = MCPClientManager(
-            config=self.config,
-            builtin_tools=self._builtin_tools,
-            offline_mode=self.config.offline_mode,
-            session=self.session,
-        )
-        # Root agent and main conversation llm
-        self.agent = Agent(
-            role="root",
-            backend=self.backend,
-            mcp_manager=self.mcp_manager,
-            profile_name=profile,
-            config=self.config,
-        )
-        self._permission_lock = asyncio.Lock()
-        self.agent_pool: AgentPool | None = None
-        self._agent_pool_empty = False
-        if self.config.use_agent_pool:
-            try:
-                self.agent_pool = AgentPool(self.mcp_manager, config=self.config)
-                self._register_dispatch_tool()
-                if not self.agent_pool.has_agents():
-                    self._agent_pool_empty = True
-                    logger.error(
-                        "Agent pooling enabled but no sub-agents loaded. "
-                        "Checked $OLI_AGENTS_YAML, the package dir, the repo root, "
-                        "and ~/.config/oli for agents.yaml. "
-                        "The 'dispatch' tool will not be available."
-                    )
-            except Exception as e:
-                logger.error("Failed to build agent pool: %s", e)
-                self.agent_pool = None
-                self._agent_pool_empty = True
-
-        self._builtin_tools.model_tier = self.model_size
-        self.store = ConversationStore()
-        self.workspace_manager = WorkspaceManager()
         self.current_session_id: str = ""
         # Deferred until on_mount: _verify_offline() mounts a message panel.
         self._verify_offline_on_mount = False
@@ -506,17 +437,18 @@ class OliBot(App):
         self._voice_engine = None  # VoiceEngine — lazy-loaded on first /voice use
         self._voice_stop_event: Optional[threading.Event] = None
 
-        server_name = active.name if active else "default"
+        active = self.upstream_manager.get_active()
+        server_name = self.runtime.server_name
         loaded = False
         if load_session:
             data = self.store.load_session(server_name, load_session)
             if data:
-                self.messages = sanitize_tool_history(
-                    [_message_from_dict(m) for m in data.get("messages", [])]
-                )
-                self.current_session_id = data["id"]
-                self.total_tokens = data.get("total_tokens", 0) or 0
-                self.tokens_estimated = bool(data.get("total_tokens_estimated", False))
+                (
+                    self.current_session_id,
+                    self.messages,
+                    self.total_tokens,
+                    self.tokens_estimated,
+                ) = load_conversation(self.store, self.agent, load_session, server_name)
                 self._root_todos = list(data.get("todos") or [])
                 if data.get("model"):
                     self.backend.model = data["model"]
@@ -528,30 +460,43 @@ class OliBot(App):
             if last_id:
                 data = self.store.load_session(server_name, last_id)
                 if data:
-                    self.messages = sanitize_tool_history(
-                        [_message_from_dict(m) for m in data.get("messages", [])]
-                    )
-                    self.current_session_id = data["id"]
-                    self.total_tokens = data.get("total_tokens", 0) or 0
-                    self.tokens_estimated = bool(
-                        data.get("total_tokens_estimated", False)
-                    )
+                    (
+                        self.current_session_id,
+                        self.messages,
+                        self.total_tokens,
+                        self.tokens_estimated,
+                    ) = load_conversation(self.store, self.agent, last_id, server_name)
                     self._root_todos = list(data.get("todos") or [])
                     if data.get("model"):
                         self.backend.model = data["model"]
                     loaded = True
 
         if not loaded:
-            self.current_session_id = self.store.create_session(
-                server=server_name,
-                model=self.backend.model or "",
-                profile=self.agent.profile_name or "",
-                system_prompt=self.agent.system_prompt or "",
+            self.current_session_id = create_conversation(
+                self.store, self.agent, server_name
             )
             if self.agent.system_prompt:
                 self.messages.append(
                     Message(role="system", content=self.agent.system_prompt)
                 )
+
+    def _sync_runtime_aliases(self) -> None:
+        """Keep the existing command surface bound to the shared runtime."""
+        runtime = self.runtime
+        self.config = runtime.config
+        self.model_size = runtime.model_size
+        self.upstream_manager = runtime.upstream_manager
+        self.backend = runtime.backend
+        self.session = runtime.session
+        self._cwd_sensitive = runtime.cwd_sensitive
+        self._builtin_tools = runtime._builtin_tools
+        self.mcp_manager = runtime.mcp_manager
+        self.agent = runtime.agent
+        self._permission_lock = runtime.permission_lock
+        self.agent_pool = runtime.agent_pool
+        self._agent_pool_empty = runtime.agent_pool_empty
+        self.store = runtime.store
+        self.workspace_manager = runtime.workspace_manager
 
     def compose(self) -> ComposeResult:
         yield Static(id="top-bar")
@@ -742,21 +687,25 @@ class OliBot(App):
                 self.notify("Copied to clipboard", timeout=2)
 
     def _server_name(self) -> str:
-        active = self.upstream_manager.get_active()
+        runtime = getattr(self, "runtime", None)
+        if runtime is not None:
+            return runtime.server_name
+        upstream = getattr(self, "upstream_manager", None)
+        active = upstream.get_active() if upstream is not None else None
         return active.name if active else "default"
 
     def _save_session(self) -> None:
         if not self.current_session_id:
             return
-        new_id = self.store.save_session(
-            server=self._server_name(),
-            session_id=self.current_session_id,
-            messages=self.messages,
-            model=self.backend.model or "",
-            profile=self.agent.profile_name or "",
-            total_tokens=self.total_tokens,
-            tokens_estimated=self.tokens_estimated,
-            todos=self._root_todos,
+        new_id = save_conversation(
+            self.store,
+            self.agent,
+            self._server_name(),
+            self.current_session_id,
+            self.messages,
+            self.total_tokens,
+            self.tokens_estimated,
+            self._root_todos,
         )
         if new_id != self.current_session_id:
             logger.info(
@@ -765,6 +714,13 @@ class OliBot(App):
                 new_id,
             )
             self.current_session_id = new_id
+
+    def _usage_from_runner(self, usage: tuple[int, bool]) -> None:
+        self.total_tokens, self.tokens_estimated = usage
+        self.update_header()
+
+    def _session_recreated(self, session_id: str) -> None:
+        self.current_session_id = session_id
 
     def _refresh_context_tokens(self, render: bool = True) -> None:
         """Recompute the live context count for the current message history."""
@@ -1197,11 +1153,8 @@ class OliBot(App):
         if self.agent.generating:
             return
         self._save_session()
-        self.current_session_id = self.store.create_session(
-            server=self._server_name(),
-            model=self.backend.model or "",
-            profile=self.agent.profile_name or "",
-            system_prompt=self.agent.system_prompt or "",
+        self.current_session_id = create_conversation(
+            self.store, self.agent, self._server_name()
         )
         self.messages.clear()
         if self.agent.system_prompt:
@@ -1315,12 +1268,12 @@ class OliBot(App):
                 f"[red]Session {session_id[:8]} not found.[/red]",
             )
             return
-        self.messages = sanitize_tool_history(
-            [_message_from_dict(m) for m in data.get("messages", [])]
-        )
-        self.current_session_id = session_id
-        self.total_tokens = data.get("total_tokens", 0) or 0
-        self.tokens_estimated = bool(data.get("total_tokens_estimated", False))
+        (
+            self.current_session_id,
+            self.messages,
+            self.total_tokens,
+            self.tokens_estimated,
+        ) = load_conversation(self.store, self.agent, session_id, server)
         self._refresh_context_tokens()
         self.query_one("#chat-log").remove_children()
         self._clear_todo_widget()
@@ -1340,11 +1293,8 @@ class OliBot(App):
                 "System", f"Session [bold]{session_id[:8]}[/bold] deleted."
             )
             if session_id == self.current_session_id:
-                self.current_session_id = self.store.create_session(
-                    server=server,
-                    model=self.backend.model or "",
-                    profile=self.agent.profile_name or "",
-                    system_prompt=self.agent.system_prompt or "",
+                self.current_session_id = create_conversation(
+                    self.store, self.agent, server
                 )
                 self.messages.clear()
                 if self.agent.system_prompt:
@@ -1404,12 +1354,7 @@ class OliBot(App):
                 Message(role="system", content=self.agent.system_prompt)
             )
         server = self._server_name()
-        self.current_session_id = self.store.create_session(
-            server=server,
-            model=self.backend.model or "",
-            profile=self.agent.profile_name or "",
-            system_prompt=self.agent.system_prompt or "",
-        )
+        self.current_session_id = create_conversation(self.store, self.agent, server)
         self.total_tokens = 0
         self.tokens_estimated = False
         self._refresh_context_tokens()
@@ -1849,8 +1794,8 @@ class OliBot(App):
 
     def _server_default(self, name: str) -> None:
         try:
-            config = self.upstream_manager.switch_server(name)
-            self.backend.set_base_url(config.url)
+            config = self.runtime.switch_server(name)
+            self._sync_runtime_aliases()
             model_to_use = config.large_model or config.default_model
             if model_to_use:
                 self._switch_model(model_to_use)
@@ -1879,19 +1824,14 @@ class OliBot(App):
     def _server_switch(self, name: str) -> None:
         try:
             self._save_session()
-            config = self.upstream_manager.switch_server(name)
-            self.backend.set_base_url(config.url)
+            config = self.runtime.switch_server(name)
+            self._sync_runtime_aliases()
             model_to_use = config.large_model or config.default_model
             if model_to_use:
                 self._switch_model(model_to_use)
             self.messages.clear()
             self.query_one("#chat-log").remove_children()
-            self.current_session_id = self.store.create_session(
-                server=name,
-                model=self.backend.model or "",
-                profile=self.agent.profile_name or "",
-                system_prompt=self.agent.system_prompt or "",
-            )
+            self.current_session_id = create_conversation(self.store, self.agent, name)
             if self.agent.system_prompt:
                 self.messages.append(
                     Message(role="system", content=self.agent.system_prompt)
@@ -1963,6 +1903,9 @@ class OliBot(App):
         self._add_message("System", f"Switched to model: [bold]{name}[/bold]")
 
     def _get_large_model(self) -> str:
+        runtime = getattr(self, "runtime", None)
+        if runtime is not None:
+            return runtime.get_large_model()
         if self.config.backend == "openai":
             return self.config.openai_model
         if self.config.backend == "huggingface":
@@ -1970,11 +1913,16 @@ class OliBot(App):
         if self.config.backend == "transformers":
             return self.config.transformers_model
         active = self.upstream_manager.get_active()
-        if active and active.large_model:
-            return active.large_model
-        return self.config.ollama_model
+        return (
+            active.large_model
+            if active and active.large_model
+            else self.config.ollama_model
+        )
 
     def _get_small_model(self) -> str:
+        runtime = getattr(self, "runtime", None)
+        if runtime is not None:
+            return runtime.get_small_model()
         if self.config.backend == "openai":
             return self.config.openai_small_model
         if self.config.backend == "huggingface":
@@ -1984,9 +1932,11 @@ class OliBot(App):
                 self.config.transformers_small_model or self.config.transformers_model
             )
         active = self.upstream_manager.get_active()
-        if active and active.small_model:
-            return active.small_model
-        return self.config.ollama_small_model
+        return (
+            active.small_model
+            if active and active.small_model
+            else self.config.ollama_small_model
+        )
 
     def _handle_model_switch(self, text: str) -> None:
         parts = text.split(maxsplit=2)
@@ -2013,8 +1963,8 @@ class OliBot(App):
                     f"Use /model set-{sub} <name> to set one.[/red]",
                 )
                 return
-            self.model_size = sub
-            self._builtin_tools.model_tier = self.model_size
+            self.runtime.set_model_tier(sub)
+            self._sync_runtime_aliases()
             self._switch_model(model)
         else:
             self._add_message(
@@ -2038,9 +1988,9 @@ class OliBot(App):
             return
         self.upstream_manager.set_large_model(active.name, model)
         self._persist_model_to_settings(large=model)
+        self.runtime.set_model_tier("large")
+        self._sync_runtime_aliases()
         self._switch_model(model)
-        self.model_size = "large"
-        self._builtin_tools.model_tier = self.model_size
 
     def _model_set_small(self, model: str) -> None:
         active = self.upstream_manager.get_active()
@@ -2052,9 +2002,9 @@ class OliBot(App):
             return
         self.upstream_manager.set_small_model(active.name, model)
         self._persist_model_to_settings(small=model)
+        self.runtime.set_model_tier("small")
+        self._sync_runtime_aliases()
         self._switch_model(model)
-        self.model_size = "small"
-        self._builtin_tools.model_tier = self.model_size
 
     def _persist_model_to_settings(self, large: str = "", small: str = "") -> None:
         backend = self.config.backend
@@ -2245,10 +2195,7 @@ class OliBot(App):
         self.settings = result
         old_backend = self.config.backend
         self.config = self.settings_manager.to_appconfig(result)
-        self.agent.config = self.config
-        self._builtin_tools._config = self.config
-        self.mcp_manager._offline_mode = self.config.offline_mode
-        self.mcp_manager.use_oauth = self.config.use_oauth
+        self.runtime.config = self.config
 
         # Voice engine holds its own copy of the voice_* config; drop it so
         # the next /voice activation picks up the new values.
@@ -2266,46 +2213,8 @@ class OliBot(App):
         )
 
     def _rebuild_backend(self, announce: bool = True) -> None:
-        active = self.upstream_manager.get_active()
-        url = active.url if active else self.config.ollama_base_url
-        if self.config.backend == "openai":
-            url = self.config.openai_base_url
-            self.backend = create_model_backend(
-                url,
-                "openai",
-                api_key=self.config.openai_api_key,
-                base_url=self.config.openai_base_url,
-                config=self.config,
-            )
-        elif self.config.backend == "huggingface":
-            url = self.config.huggingface_base_url
-            self.backend = create_model_backend(
-                url,
-                "huggingface",
-                api_key=self.config.huggingface_api_key,
-                base_url=self.config.huggingface_base_url,
-                config=self.config,
-            )
-        elif self.config.backend == "transformers":
-            self.backend = create_model_backend(
-                url,
-                "transformers",
-                model=self.config.transformers_model,
-                config=self.config,
-            )
-        else:
-            self.backend = create_model_backend(
-                url, self.config.backend.lower(), config=self.config
-            )
-        self.agent.backend = self.backend
-        self._builtin_tools._backend = self.backend
-        model = (
-            self._get_large_model()
-            if self.model_size == "large"
-            else self._get_small_model()
-        )
-        if model:
-            self.backend.model = model
+        self.runtime.reconfigure(self.config)
+        self._sync_runtime_aliases()
         if announce:
             self._add_message(
                 "System",
@@ -2369,14 +2278,12 @@ class OliBot(App):
         if self._turn_id != turn_id:
             return False
         user_index = self._turn_user_index
-        if (
-            user_index is None
-            or not (0 <= user_index < len(self.messages))
-            or self.messages[user_index].role != "user"
-            or self.messages[user_index].content != self._turn_user_text
+        if not rollback_turn(
+            self.messages,
+            user_index=user_index,
+            user_text=self._turn_user_text,
         ):
             return False
-        del self.messages[user_index:]
         self._refresh_context_tokens()
         self._save_session()
         return True
@@ -2623,21 +2530,6 @@ class OliBot(App):
 
         chat_log = self.query_one("#chat-log")
 
-        if self.agent.mode == "agent":
-            tools = await self.mcp_manager.get_available_tools()
-            for w in self.mcp_manager.pop_warnings():
-                self.notify(w, severity="warning", timeout=5)
-        elif self.agent.mode == "ask":
-            tools = await self.mcp_manager.get_readonly_tools()
-            for w in self.mcp_manager.pop_warnings():
-                self.notify(w, severity="warning", timeout=5)
-        elif self.agent.mode == "plan":
-            tools = await self.mcp_manager.get_plan_tools()
-            for w in self.mcp_manager.pop_warnings():
-                self.notify(w, severity="warning", timeout=5)
-        else:
-            tools = None
-
         # --- restartable spinner ---
         SPINNER_CHARS = ("o o", "- o", "- -", "o -")  # blinking owl eyes
         ICON_SUCCESS = "\\[^_^]"
@@ -2692,10 +2584,33 @@ class OliBot(App):
         _had_error: bool = False
 
         await start_spinner()
-        turn_start = len(self.messages)
-        agen = self.agent.process(
-            self.messages, tools=tools, confirm_callback=self._permission_callback
+
+        def _warnings(warnings: list[str]) -> None:
+            for warning in warnings:
+                self.notify(warning, severity="warning", timeout=5)
+
+        runner = TurnRunner(
+            self.agent,
+            self.messages,
+            config=self.config,
+            mcp_manager=self.mcp_manager,
+            user_index=getattr(self, "_turn_user_index", None),
+            user_text=getattr(self, "_turn_user_text", ""),
+            prior_tokens=self.total_tokens,
+            prior_estimated=self.tokens_estimated,
+            todos=getattr(self, "_root_todos", []),
+            store=getattr(self, "store", None),
+            server_name=self._server_name(),
+            session_id=getattr(self, "current_session_id", ""),
+            persist=bool(getattr(self, "current_session_id", "")),
+            todos_provider=lambda: getattr(self, "_root_todos", []),
+            interrupt_check=lambda: self._interrupt_requested == turn_id,
+            usage_provider=lambda: (self.total_tokens, self.tokens_estimated),
+            on_usage=self._usage_from_runner,
+            on_session_created=self._session_recreated,
+            on_warnings=_warnings,
         )
+        agen = runner.stream(self._permission_callback)
         try:
             async for event in agen:
                 if self._interrupt_requested == turn_id:
@@ -2813,8 +2728,8 @@ class OliBot(App):
                         except Exception:
                             logger.warning("Failed to update error panel")
                     case UsageEvent(usage):
-                        self.total_tokens += usage.total_tokens
-                        self.tokens_estimated = self.tokens_estimated or usage.estimated
+                        self.total_tokens = runner.total_tokens
+                        self.tokens_estimated = runner.tokens_estimated
                         self.update_header()
                     case TokenCount(total_tokens=total, estimated=estimated):
                         self.context_tokens = total
@@ -2862,35 +2777,9 @@ class OliBot(App):
                                 )
                             except Exception:
                                 logger.warning("Failed to update no-response panel")
-                        if full_response:
-                            self.messages.append(
-                                Message(
-                                    role="assistant",
-                                    content=full_response,
-                                    timestamp=assistant_ts,
-                                )
-                            )
-                            self._refresh_context_tokens()
-                        else:
-                            logger.debug(
-                                "Skipping empty assistant message append "
-                                "(would poison next request under strict validators)"
-                            )
-                        attach_turn_activity(self.messages, turn_start, activity)
+                        self._refresh_context_tokens()
 
-            # Auto-prune oldest messages when exceeding max_messages
-            if len(self.messages) > self.config.max_messages:
-                system = [m for m in self.messages if m.role == "system"]
-                rest = [m for m in self.messages if m.role != "system"]
-                keep_count = self.config.max_messages - len(system)
-                start = max(0, len(rest) - keep_count)
-                # Walk backward until the slice begins at a user turn so we never
-                # leave an orphan assistant(tool_use) / role=tool block at index 0.
-                while start > 0 and rest[start].role != "user":
-                    start -= 1
-                pruned = system + rest[start:]
-                self.messages = sanitize_tool_history(pruned)
-                self._refresh_context_tokens()
+            self._refresh_context_tokens()
         finally:
             try:
                 await agen.aclose()
@@ -2925,7 +2814,7 @@ class OliBot(App):
                         logger.warning("Failed to mark tool calls as interrupted")
                     tool_calls_widget = None
                 self._interrupt_requested = None
-            self._save_session()
+                self._save_session()
             stop_spinner()
             input_widget.disabled = False
 
@@ -3062,61 +2951,33 @@ class OliBot(App):
             return await self.push_screen_wait(QuestionScreen(questions))
 
     def _register_dispatch_tool(self) -> None:
-        """Register the `dispatch` built-in tool that fans a batch of tasks
-        out to pooled sub-agents concurrently. Schema generation is shared
-        with the API server via ``agent.register_dispatch_tool``.
-        """
-        assert self.agent_pool is not None
-        register_dispatch_tool(
-            self._builtin_tools, self.agent_pool, self._dispatch_tasks
+        """Register the shared service dispatch handler with TUI tree hooks."""
+        self.runtime.register_dispatch_tool(
+            confirm_callback=self._permission_callback,
+            session_id=lambda: self.current_session_id,
+            on_runs=self._dispatch_started,
+            on_finish=self._dispatch_finished,
         )
 
-    async def _dispatch_tasks(self, tasks: list[dict]) -> str:
-        assert self.agent_pool is not None
-        if not tasks:
-            return "Error: dispatch called with no tasks"
-
-        available_tools = await self.mcp_manager.get_available_tools()
-        sub_tools = [t for t in available_tools if t.get("name") != "builtin__dispatch"]
-
-        # Shared validation lives in agent.prepare_dispatch_runs: it builds
-        # run records, validates task sensitivity, emits safe lifecycle events
-        # for rejected tasks, and returns the runnable subset in task order.
-        runs, dispatch_runs = await prepare_dispatch_runs(
-            tasks,
-            self.agent_pool,
-            event_sink=self.mcp_manager.sub_agent_queue,
-        )
+    def _dispatch_started(self, runs: list[SubAgentRun]) -> None:
         self._sub_runs = runs
-
         self._sync_sub_agent_tree()
         self._start_sub_tree_timer()
 
-        try:
-            if dispatch_runs:
-                aggregated = await run_agent_dispatch(
-                    pool=self.agent_pool,
-                    runs=dispatch_runs,
-                    tools=sub_tools,
-                    confirm_callback=self._permission_callback,
-                    event_sink=self.mcp_manager.sub_agent_queue,
-                    session_id=self.current_session_id,
-                )
-            else:
-                aggregated = ""
-            # Merge pre-rejected runs (not dispatched) into the result.
-            rejected = [r for r in runs if r not in dispatch_runs]
-            if rejected:
-                rej_text = "\n\n".join(
-                    f"## {r.agent_name}\n{r.egress_text}" for r in rejected
-                )
-                aggregated = (
-                    rej_text + ("\n\n" + aggregated if aggregated else "")
-                ).strip()
-        finally:
-            self._sync_sub_agent_tree()
-            self._stop_sub_tree_timer()
-        return aggregated
+    def _dispatch_finished(self) -> None:
+        self._sync_sub_agent_tree()
+        self._stop_sub_tree_timer()
+
+    async def _dispatch_tasks(self, tasks: list[dict]) -> str:
+        handler = make_dispatch_handler(
+            self.agent,
+            self.agent_pool,
+            confirm_callback=self._permission_callback,
+            session_id=lambda: self.current_session_id,
+            on_runs=self._dispatch_started,
+            on_finish=self._dispatch_finished,
+        )
+        return await handler(tasks)
 
     def _run_label(self, run: SubAgentRun) -> str:
         status = {

@@ -5,7 +5,8 @@
 ```mermaid
 flowchart TD
     User["User Terminal<br/>(Textual TUI Application)"]
-    Chat["chat.py (Main Loop)<br/>- User input handling<br/>- Command processing<br/>- Markdown rendering<br/>- Session management"]
+    Chat["chat.py (Textual client)<br/>- User input and commands<br/>- Markdown rendering<br/>- Session UI"]
+    Service["service/ (shared harness)<br/>- ServiceRuntime construction/state<br/>- TurnRunner lifecycle/persistence<br/>- Single dispatch handler"]
     AgentNode["Agent (agent.py)<br/>- Process user input<br/>- Generate tool calls<br/>- Aggregate results<br/>- Maintain context"]
     Tools["Tool Manager (tools/*)<br/>- read_file<br/>- write_file<br/>- run_command<br/>- websearch<br/>- arxiv (search/metadata/read/download)<br/>- notebook<br/>- dispatch"]
     Perm["Permission System<br/>(mcp_client.py + profiles/perm)<br/>- Validate actions<br/>- Grant/deny<br/>- Session tracking<br/>- Audit logging<br/>- Workspace scope"]
@@ -16,7 +17,7 @@ flowchart TD
     TUI["TUI Display<br/>- Markdown rendering<br/>- Streaming updates<br/>- Status indicators"]
     SessionStore["Session Persistence<br/>~/.config/oli/sessions/<br/>(JSON + metadata)"]
 
-    User --> Chat --> AgentNode
+    User --> Chat --> Service --> AgentNode
     AgentNode --> Tools
     AgentNode --> Perm
     Tools --> Backend

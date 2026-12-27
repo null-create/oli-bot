@@ -30,18 +30,24 @@ def init_state(app: FastAPI) -> None:
     the lifespan so ``TestClient``-driven code that never enters the lifespan
     can still initialize state on demand.
     """
-    from ..agent import AgentPool, register_dispatch_tool
-    from ..sessions import ConversationStore, WorkspaceManager
     from ..settings import SettingsManager
-    from .harness import _build_agent, _wire_todo_relay, make_dispatch_handler
+    from .harness import _wire_todo_relay, build_runtime
 
     config = SettingsManager().to_appconfig(SettingsManager().load())
-    agent = _build_agent(config, mode=config.api_mode, profile=config.api_profile)
+    runtime = build_runtime(
+        config,
+        mode=config.api_mode,
+        profile=config.api_profile,
+        base_url=config.ollama_base_url,
+    )
+    agent = runtime.agent
+    app.state.runtime = runtime
     app.state.config = config
     app.state.agent = agent
     app.state.lock = asyncio.Lock()
-    app.state.session_store = ConversationStore()
-    app.state.workspace_manager = WorkspaceManager()
+    app.state.session_store = runtime.store
+    app.state.workspace_manager = runtime.workspace_manager
+    app.state.upstream_manager = runtime.upstream_manager
     # Auth + Origin allowlist from the loaded settings (overrides the
     # env-only bootstrap values set in create_app()).
     install_auth_state(app, config)
@@ -55,31 +61,12 @@ def init_state(app: FastAPI) -> None:
     # snapshots to a queue the socket loop drains after each agent event.
     _wire_todo_relay(agent)
 
-    # Agent pooling: when enabled, build the pool and register the dispatch
-    # tool exactly like the TUI so the root agent can fan work out to
-    # specialist sub-agents. Sub-agent events flow to the WebSocket live.
-    if config.use_agent_pool:
-        try:
-            pool = AgentPool(agent.mcp_manager, config=config)
-            register_dispatch_tool(
-                agent.mcp_manager._builtin_tools,
-                pool,
-                make_dispatch_handler(agent, pool),
-            )
-            app.state.agent_pool = pool
-            logger.info("Agent pooling enabled: %s", list(pool.agent_pool.keys()))
-            if not pool.has_agents():
-                logger.error(
-                    "Agent pooling enabled but no sub-agents loaded. "
-                    "Checked $OLI_AGENTS_YAML, the package dir, the repo root, "
-                    "and ~/.config/oli for agents.yaml. "
-                    "The 'dispatch' tool will not be available."
-                )
-        except Exception as e:
-            logger.error("Failed to build agent pool: %s", e)
-            app.state.agent_pool = None
-    else:
-        app.state.agent_pool = None
+    # Pool construction and dispatch registration live in ServiceRuntime.
+    app.state.agent_pool = runtime.agent_pool
+    if runtime.agent_pool is not None:
+        logger.info(
+            "Agent pooling enabled: %s", list(runtime.agent_pool.agent_pool.keys())
+        )
 
 
 @asynccontextmanager

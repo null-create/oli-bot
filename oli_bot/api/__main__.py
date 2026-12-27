@@ -8,7 +8,7 @@ from typing import Optional, Sequence
 from art import text2art
 
 from ..logger import setup_logging
-from ..screens.taglines import TAGLINES
+from ..taglines import TAGLINES
 from .app import create_app, init_state
 
 logger = logging.getLogger(__name__)
