@@ -6,6 +6,8 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
+from ..config import AppConfig
+
 from .auth import ApiAuthMiddleware, bootstrap_auth_state, install_auth_state
 from .errors import register_exception_handlers
 from .routers import (
@@ -24,7 +26,13 @@ from .routers import (
 logger = logging.getLogger(__name__)
 
 
-def init_state(app: FastAPI) -> None:
+def init_state(
+    app: FastAPI,
+    *,
+    config: AppConfig | None = None,
+    model: str | None = None,
+    base_url: str | None = None,
+) -> None:
     """Build the shared agent/backend/MCP state onto ``app.state``.
 
     Called explicitly from ``main()`` (before the banner) and idempotently from
@@ -34,12 +42,14 @@ def init_state(app: FastAPI) -> None:
     from ..settings import SettingsManager
     from .harness import _wire_todo_relay, build_runtime
 
-    config = SettingsManager().to_appconfig(SettingsManager().load())
+    if config is None:
+        config = SettingsManager().to_appconfig(SettingsManager().load())
     runtime = build_runtime(
         config,
         mode=config.api_mode,
         profile=config.api_profile,
-        base_url=config.ollama_base_url,
+        base_url=base_url,
+        model=model,
     )
     agent = runtime.agent
     app.state.runtime = runtime

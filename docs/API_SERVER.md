@@ -119,12 +119,18 @@ settings. Five fields are specific to the server:
 The token is not a settings field: it lives in `OLI_API_TOKEN` or the
 `api_token` file described above.
 
-`oli-server` also accepts two flags that **override** `settings.json` and the
-env:
+`oli-server` accepts flags that **override** `settings.json` and the env:
 
 ```bash
 oli-server --host 0.0.0.0 --port 9000
+oli-server --model llama3.1 --url http://localhost:11434 --profile coder
+oli-server --dry-run --no-offline --use-pool
 ```
+
+`--model`, `--url`, `--profile`, `--dry-run`, `--offline`, `--no-offline`, and
+`--use-pool` are applied before the runtime is constructed. An explicit `--url`
+also takes precedence over the active saved host in `hosts.json`. With no URL
+flag, the saved active host still wins over the default settings URL.
 
 Flags exist because `settings.json` takes precedence over `OLI_*` env vars;
 when a saved `api_server.host` would silently beat an environment override (for
@@ -151,8 +157,50 @@ or via the `api_server` section of `~/.config/oli/settings.json`:
 }
 ```
 
-Note the server has no `--model` / `--url` CLI flags; set the backend and model
-with the same `OLI_*` env vars / `settings.json` the TUI uses.
+Backend selection itself still comes from `OLI_*` / `settings.json`; the flags
+above override its model, URL, profile, and runtime gates.
+
+## Typed Python client and private server
+
+`oli_bot.client.OliClient` is an async, UI-independent client for the WebSocket
+and management APIs. `oli_bot.server.PrivateServer` owns a loopback-only child
+process, a random bearer token, and its log. The token is passed through the
+child environment, never its command line. stdin is detached, stdout/stderr go
+to `~/.config/oli/logs/private-server.log` by default, and startup waits for
+`/health`. Stopping the context kills the child's process group, including MCP
+subprocesses; unexpected child exits and parent interpreter exit have cleanup
+hooks as well.
+
+```python
+import asyncio
+from oli_bot.server import PrivateServer
+
+async def main():
+    async with PrivateServer(model="llama3.1", offline=True) as server:
+        async with server.client() as client:
+            turn_id = await client.send("Hello")
+            async for event in client.events():
+                if event.turn_id != turn_id:
+                    continue  # ignore late frames from an older turn
+                if event.type == "text_chunk":
+                    print(event.text, end="")
+                elif event.type == "permission_request":
+                    await client.respond_permission(event.data["id"], "deny")
+                elif event.type == "question_request":
+                    await client.respond_question(event.data["id"], None)
+                elif event.type == "done":
+                    break
+
+asyncio.run(main())
+```
+
+`send` returns a locally assigned turn ID and permits one active turn per
+connection. `events()` has one consumer. The client also exposes `interrupt`,
+`clear`, `respond_permission`, `respond_question`, `collect`, and typed methods
+for status, mode/model/server, config, profile, session, MCP, workspace,
+offline, and dry-run operations. `PrivateServer(..., cwd=...)` defaults to the
+caller's current directory so the server derives its default workspace there.
+The existing Textual TUI remains in-process until phase 4.
 
 ## Architecture
 

@@ -32,6 +32,31 @@ flowchart TD
 
 ---
 
+## Private client/server path (phase 3)
+
+The typed client and private server are available alongside the current
+in-process TUI; phase 4 will move the TUI onto this path.
+
+```mermaid
+flowchart LR
+    Frontend["Frontend<br/>OliClient / future Textual client"]
+    Private["PrivateServer<br/>free loopback port + random token<br/>health wait + process-group cleanup"]
+    API["oli-server subprocess<br/>FastAPI REST + WS /v1/chat"]
+    Runtime["ServiceRuntime / TurnRunner<br/>shared agent, tools, MCP, sessions"]
+    Log["private-server.log<br/>child stdout + stderr"]
+
+    Frontend -->|"typed REST commands"| API
+    Frontend -->|"authenticated WebSocket frames"| API
+    Private -->|"spawn + environment token"| API
+    Private --> Log
+    API --> Runtime
+    API -->|"text/tool/permission/question/sub-agent frames"| Frontend
+```
+
+`ClientEvent.turn_id` is local to the client and lets the frontend ignore late
+frames from an interrupted turn. The server remains the sole owner of the
+agent, tool execution, workspace, MCP children, and persisted sessions.
+
 ## Data Flow Diagram
 
 ```mermaid

@@ -32,13 +32,18 @@ def _build_agent(config: AppConfig, mode: str, profile: str) -> Agent:
 
 
 def build_runtime(
-    config: AppConfig, mode: str, profile: str, base_url: str | None = None
+    config: AppConfig,
+    mode: str,
+    profile: str,
+    base_url: str | None = None,
+    model: str | None = None,
 ) -> ServiceRuntime:
     return create_runtime(
         config,
         mode=mode,
         profile=profile,
-        base_url=base_url or config.ollama_base_url,
+        base_url=base_url,
+        model=model,
     )
 
 

@@ -43,7 +43,7 @@ class ServiceRuntime:
         *,
         mode: str = "agent",
         profile: str = "default",
-        base_url: str = "http://localhost:11434",
+        base_url: str | None = None,
         model: str | None = None,
         upstream_manager: UpstreamManager | None = None,
         store: ConversationStore | None = None,
@@ -58,9 +58,14 @@ class ServiceRuntime:
             self.config.use_agent_pool = True
         self.model_size = "large"
         self.upstream_manager = upstream_manager or UpstreamManager()
-        self.upstream_manager.seed_default(base_url)
+        configured_url = base_url or self.config.ollama_base_url
+        self.upstream_manager.seed_default(configured_url)
         active = self.upstream_manager.get_active()
-        effective_url = active.url if active else base_url
+        # An explicit URL is a CLI-style override.  With no override, retain
+        # the active host from hosts.json; otherwise seed from settings.
+        effective_url = (
+            configured_url if base_url is not None or active is None else active.url
+        )
 
         cli_model = model
         if (

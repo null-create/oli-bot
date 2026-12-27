@@ -37,15 +37,53 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=None,
         help="Listen port (overrides settings.json / OLI_API_PORT)",
     )
+    parser.add_argument("--model", default=None, help="Model (overrides settings)")
+    parser.add_argument(
+        "--url", default=None, help="Backend URL (overrides settings and saved hosts)"
+    )
+    parser.add_argument(
+        "--profile", default=None, help="Agent profile (overrides settings)"
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Preview destructive actions without executing them",
+    )
+    parser.add_argument("--offline", action="store_true", help="Enable offline mode")
+    parser.add_argument(
+        "--no-offline", action="store_true", help="Disable offline mode"
+    )
+    parser.add_argument(
+        "--use-pool", action="store_true", help="Enable configured agent pooling"
+    )
     return parser
 
 
 def apply_cli_overrides(config, args: argparse.Namespace) -> None:
     """Apply parsed CLI flags onto a resolved ``AppConfig`` in place."""
-    if args.host is not None:
+    if getattr(args, "host", None) is not None:
         config.api_host = args.host
-    if args.port is not None:
+    if getattr(args, "port", None) is not None:
         config.api_port = args.port
+    if getattr(args, "model", None) is not None:
+        config.openai_model = args.model
+        config.ollama_model = args.model
+        config.huggingface_model = args.model
+        config.transformers_model = args.model
+    if getattr(args, "url", None) is not None:
+        config.ollama_base_url = args.url
+        config.openai_base_url = args.url
+        config.huggingface_base_url = args.url
+    if getattr(args, "profile", None) is not None:
+        config.api_profile = args.profile
+    if getattr(args, "dry_run", False):
+        config.dry_run = True
+    if getattr(args, "offline", False):
+        config.offline_mode = True
+    if getattr(args, "no_offline", False):
+        config.offline_mode = False
+    if getattr(args, "use_pool", False):
+        config.use_agent_pool = True
 
 
 def _print_banner(
@@ -104,9 +142,13 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
 
     args = build_arg_parser().parse_args(argv)
 
+    from ..settings import SettingsManager
+
+    settings = SettingsManager()
+    config = settings.to_appconfig(settings.load())
+    apply_cli_overrides(config, args)
     app = create_app()
-    init_state(app)
-    apply_cli_overrides(app.state.config, args)
+    init_state(app, config=config, model=args.model, base_url=args.url)
     # Re-derive the port the Origin check compares against after a --port
     # override, so a browser on that port is still treated as same-origin.
     app.state.api_port = app.state.config.api_port

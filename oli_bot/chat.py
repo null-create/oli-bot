@@ -365,7 +365,7 @@ class OliBot(App):
     def __init__(
         self,
         model: str | None,
-        base_url: str = "http://localhost:11434",
+        base_url: str | None = None,
         profile: str = "default",
         resume_last: bool = False,
         load_session: str | None = None,
@@ -3129,8 +3129,8 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--model", default=None, help="Model to use")
     parser.add_argument(
         "--url",
-        default="http://localhost:11434",
-        help="Backend server URL (default: http://localhost:11434)",
+        default=None,
+        help="Backend server URL (default: saved host or settings)",
     )
     parser.add_argument(
         "--profile",
