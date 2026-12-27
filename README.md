@@ -31,7 +31,7 @@ A lightweight, terminal-based AI agent harness for local-first, vendor-agnostic 
 - **Agent profiles** — drop-in system prompts with permission manifests, base-profile inheritance, and auto-generated profiles via `/profile create`. Bundled profiles: `default`, `coder`, `reviewer`, `editor`, `writer`, `planner`, `researcher`, `analyst`.
 - **Rich built-in tool set** — file ops (PDFs are detected and converted to Markdown on read), shell access, web search/fetch, Wikipedia/GitHub search, a unified arXiv tool (search, metadata, full-text parsing, PDF download), task tracking, reasoning scratchpad, notebook, interactive user-question modals, and more. Sandbox-locked with shell allowlists, SSRF protection, and sensitive-file gating.
 - **Permission system** — write operations and sensitive reads require user approval. Session grants, workspace scoping, and profile-level allow/deny lists.
-- **OpenAI-compatible API server** — run the same agent harness behind `/v1/models` and `/v1/chat/completions` (streaming + non-streaming) so any workflow that speaks the OpenAI wire protocol (the `openai` Python SDK, curl, or plain REST) can drive the agent.
+- **OpenAI-compatible API server** — run the same `service/` agent harness used by the TUI behind `/v1/models` and `/v1/chat/completions` (streaming + non-streaming) so any workflow that speaks the OpenAI wire protocol (the `openai` Python SDK, curl, or plain REST) can drive the agent. Runtime construction, turns, persistence, and dispatch are shared rather than duplicated.
 - **Voice mode (optional, experimental)** — `/voice` toggles a hands-free mic → STT → LLM → TTS loop (faster-whisper, Piper TTS, WebRTC VAD) for the TUI. Fully local; requires the `voice` extras and a downloaded Piper model.
 - **Compact tool activity** — tool calls in the TUI are grouped into a collapsible counter (`(N tool calls)`) that grows during a response; expand it to inspect each call's status and timing.
 - **Live context counter** — the TUI status bar shows a tiktoken-backed context-size snapshot (`ctx N tok`) that updates on submit, after thinking blocks, after each tool result, and at the end of every turn, so you can see how close the conversation is to the model's window before the next request.
@@ -58,8 +58,6 @@ Requires Python 3.11+. Install the package (this adds the `oli` and
 
 ```bash
 pip install -e .        # editable dev install
-# or, from PyPI once published:
-pip install oli-bot
 ```
 
 For local Transformers inference (including vision models), install the
@@ -86,11 +84,13 @@ oli --profile researcher
 | `default`    |   ✅   |   ✅   |  ✅  | General-purpose tasks                        |
 | `coder`      |   ✅   |   ✅   |  ✅  | Software development end-to-end              |
 | `reviewer`   |   ❌   |   ✅   |  ❌  | Code review, quality analysis                |
-| `editor`     |   ✅   |   ❌   |  ❌  | Proofreading, grammar, prose, creative edits |
-| `writer`     |   ✅   |   ❌   |  ✅  | Docs, READMEs, changelogs, prose             |
-| `planner`    |   ✅   |   ❌   |  ✅  | Roadmaps, task decomposition, saved plans    |
-| `researcher` |   ❌   |   ❌   |  ✅  | Web research with structured JSON output     |
-| `analyst`    |   ❌   |   ❌   |  ✅  | Cross-source claim extraction and analysis   |
+| `editor`     |   ✅   |   ✅   |  ❌  | Proofreading, grammar, prose, creative edits |
+| `writer`     |   ✅   |   ✅   |  ✅  | Docs, READMEs, changelogs, prose             |
+| `planner`    |   ✅   |   ✅   |  ✅  | Roadmaps, task decomposition, saved plans    |
+| `researcher` |   ❌   |   ✅   |  ✅  | Web research with structured JSON output     |
+| `analyst`    |   ❌   |   ✅   |  ✅* | Cross-source claim extraction and analysis   |
+
+Capabilities above reflect the current `profile.json` allow lists; “Web” means at least one network tool, not every network tool. The analyst can use `fetch` but its manifest denies `websearch` and the other search tools. The planner's prompt says not to modify project files, but its current manifest permits write/edit and shell access—review and tighten that manifest before using it for untrusted work.
 
 See [docs/PROFILES.md](docs/PROFILES.md) for the full manifest schema, permission layering, and how to create your own.
 
@@ -99,7 +99,7 @@ See [docs/PROFILES.md](docs/PROFILES.md) for the full manifest schema, permissio
 | Flag                   | Description                                                                                                                                        |
 | ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `--model`              | Model to use (inherits from server config if available)                                                                                            |
-| `--url`                | API endpoint URL (defaults to Ollama `http://localhost:11434`)                                                                                     |
+| `--url`                | Backend endpoint URL; overrides the active saved host and settings URL                                                                             |
 | `--profile`            | Agent profile to load on startup. If omitted, reads `session.default_profile` from `settings.json` (set via `/config`), falling back to `default`. |
 | `--resume-last`        | Resume the most recent session on startup (mutually exclusive with `-s`/`--load-session`)                                                          |
 | `-s`, `--load-session` | Load a specific session by UUID on startup (mutually exclusive with `--resume-last`)                                                               |
@@ -107,6 +107,7 @@ See [docs/PROFILES.md](docs/PROFILES.md) for the full manifest schema, permissio
 | `--offline`            | Force offline mode ON (already the default)                                                                                                        |
 | `--no-offline`         | Start with offline mode OFF                                                                                                                        |
 | `--use-pool`           | Enable agent pooling (root agent can dispatch tasks to sub-agents in [agents.yaml](agents.yaml))                                                   |
+| `--verify-offline`     | Check configured outbound web/MCP calls after startup                                                                                              |
 
 Running with no session flags always starts a new session. On exit, the app
 prints a hint (`Resume this session with: -s <uuid> or --resume-last`) so you
@@ -119,14 +120,15 @@ can pick up where you left off.
 | `/help`                                                  | Show help                                                                                |
 | `/models [name]`                                         | Pick or switch to a model                                                                |
 | `/model large\|small`                                    | Switch between configured large/small model tiers                                        |
+| `/model add\|remove\|list`                               | Manage friendly model registrations                                                       |
 | `/model set-large\|set-small <name>`                     | Set per-server large/small model and switch                                              |
 | `/config`                                                | Open the configuration screen                                                            |
 | `/context`                                               | Show current server, model, profile                                                      |
-| `/servers add\|list\|remove\|default\|switch\|use-model` | Manage API endpoints                                                                     |
+| `/servers add\|list\|remove\|default\|switch`            | Manage upstream endpoints; use `/servers <name> use-model <model>` to set a default model |
 | `/mcp add\|list\|edit\|remove`                           | Manage MCP servers                                                                       |
 | `/mode [ask\|agent\|chat\|plan]`                         | Switch mode (ask=read-only, agent=all tools, chat=no tools, plan=research + save a plan) |
 | `/profile list\|load\|create`                            | Manage agent profiles                                                                    |
-| `/sessions list\|switch\|delete\|rename\|purge`          | Manage conversation sessions                                                             |
+| `/sessions new\|list\|switch\|delete\|rename\|purge`     | Manage conversation sessions                                                             |
 | `/workspace list\|set\|unset`                            | Manage workspace directory                                                               |
 | `/offline`                                               | Toggle offline mode                                                                      |
 | `/dry-run`                                               | Toggle dry-run mode                                                                      |
@@ -180,7 +182,12 @@ The Compose file runs the OpenAI-compatible API server in a container. The API s
 docker-compose up --build
 ```
 
-The API server listens on `localhost:9734` (the compose file sets it via the repo's `.env`), mounts `./oli_bot/profiles` and `~/.config/oli` to persist state across restarts, and is ready to accept OpenAI-compatible chat completions requests.
+The API server listens on `127.0.0.1:9734` — published loopback-only on the host — mounts
+the config and log volumes to persist state across restarts, and requires a bearer token on
+every route except `GET /health`. Set `OLI_API_TOKEN` (or read the generated
+`~/.config/oli/api_token` inside the container volume) and send
+`Authorization: Bearer <token>`. See [docs/API_SERVER.md](docs/API_SERVER.md#authentication)
+for the full client picture, including the WebSocket subprotocol a browser uses.
 
 ## Roadmap / areas of active exploration
 
@@ -197,17 +204,19 @@ pip install -e '.[dev]'
 pytest
 ```
 
-Tests live in two hermetic suites: **unit** under `tests/unit/` (fast, no I/O,
-~397 cases: sub-agent scaffolding, config env-var precedence, session
-round-trip, permission matrix, truncation boundaries, security regressions,
-OpenAI-style tool-call flushing, in-process API `TestClient` routes) and
-**integration** under `tests/integration/` (slow, scriptable real wire server
-on a real localhost port):
+Tests live in two hermetic suites: **unit** under `tests/unit/` (fast, no I/O:
+sub-agent scaffolding, config env-var precedence, session round-trip and
+cross-client isolation, permission matrix, truncation boundaries, security and
+markup regressions, OpenAI-style tool-call flushing, typed-client frame
+demultiplexing, in-process API `TestClient` routes) and **integration** under
+`tests/integration/` (slow, scriptable real wire server on a real localhost
+port, including real Textual TUI + private-server streaming, resume/session
+switching, and interruption):
 
 | tier | wire                      | real HTTP/SSE | real MCP server                                          | real subprocess                                                     |
 | ---- | ------------------------- | ------------- | -------------------------------------------------------- | ------------------------------------------------------------------- |
 | 1    | mock wire (openai/ollama) | yes           | –                                                        | –                                                                   |
-| 2    | mock wire                 | yes           | MSQL stdio + streamable-HTTP (real `mcp` SDK subprocess) | –                                                                   |
+| 2    | mock wire                 | yes           | stdio + streamable-HTTP (real `mcp` SDK subprocess) | –                                                                   |
 | 3    | mock wire                 | yes           | yes                                                      | real `run_command`/`git`/file handlers over real tools              |
 | 4    | mock wire                 | yes           | yes                                                      | real `oli-server` process (`python -m oli_bot.api`) boots + streams |
 
@@ -220,4 +229,4 @@ subprocess tier) so every run is hermetic; integration cases that need the
 
 ## License
 
-This project is licensed under the GNU General Public License v3.0 or later. See the LICENSE file for details.
+This project is licensed under the GNU General Public License v3.0 or later. See [LICENSE](LICENSE) for details.

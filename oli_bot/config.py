@@ -157,14 +157,19 @@ class AppConfig(BaseSettings):
     log_file: str = Field(default="logs/backend.ndjson")
 
     # API Server configuration
-    api_host: str = Field(default="0.0.0.0")
+    # Loopback by default: the server exposes a shell-capable agent and is
+    # no longer reachable from other machines without opting in.
+    api_host: str = Field(default="127.0.0.1")
     api_port: int = Field(default=9734)
     api_profile: str = Field(default="default")
     api_mode: str = Field(default="agent")
+    # Comma-separated origins allowed to call the API from a browser, on top
+    # of same-origin loopback requests (see ``api/auth.py``).
+    api_allowed_origins: str = Field(default="")
     # WebSocket permission policy: "prompt" asks connected UIs, "auto" keeps
     # the legacy auto-approve behaviour. REST endpoints always auto-approve.
     api_permission_mode: str = Field(default="prompt")
-    # Seconds to wait for a WebSocket permission reply before denying.
+    # Seconds to wait for a WebSocket permission reply before denying; 0 waits indefinitely.
     api_permission_timeout: float = Field(default=120.0)
 
     # Default profile loaded on TUI startup (overridden by --profile CLI flag)

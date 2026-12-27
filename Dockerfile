@@ -49,5 +49,11 @@ RUN python -c "import tiktoken; [tiktoken.get_encoding(n) for n in ('cl100k_base
 
 EXPOSE 9734
 
-# Launch API Server
-ENTRYPOINT ["oli-server"]
+# Launch API Server.
+#
+# The bind address is passed as a flag, not an env var: settings.json (persisted
+# on the oli-configs volume) takes precedence over OLI_* env vars, so a saved
+# "host" value would silently override any environment setting. A flag wins over
+# both, so the container always listens on 0.0.0.0 for the published port while
+# the host side is limited to 127.0.0.1 in docker-compose.yml.
+ENTRYPOINT ["oli-server", "--host", "0.0.0.0"]

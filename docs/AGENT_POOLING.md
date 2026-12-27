@@ -9,7 +9,7 @@ command line or by setting `OLI_USE_AGENT_POOL=true`.
 
 ## How it works
 
-At startup, `chat.py` builds an `AgentPool` from `agents.yaml`. An explicit
+At startup, the shared `ServiceRuntime` builds an `AgentPool` from `agents.yaml` for either the TUI or API. An explicit
 path comes from the `agents_yaml` config field (`OLI_AGENTS_YAML` env var, a
 `.env` line, `settings.json` `model_params.agents_yaml`, or the `/config`
 screen). Otherwise the file is auto-located from (in order) the package dir
@@ -30,13 +30,13 @@ callback, so permission prompts behave consistently across agents.
 ## Enabling agent pooling
 
 ```bash
-python chat.py --use-pool
+oli --use-pool
 ```
 
 or
 
 ```bash
-OLI_USE_AGENT_POOL=true python chat.py
+OLI_USE_AGENT_POOL=true oli
 ```
 
 If `agents.yaml` cannot be found, the pool builds empty and this is reported
@@ -147,11 +147,11 @@ sub-agent → root / API / session boundary:
 
 Explicit policies:
 
-| Policy             | Root / API / session projection | Local TUI sub-agent view |
-| ------------------ | ------------------------------- | ------------------------ |
-| `unrestricted`     | Full text                       | Full text                |
-| `redact-on-return` | Header + deterministically redacted text (secrets/PII/paths) | Full raw text + banner |
-| `local-only`       | Receipt header only (`withheld=true`) | Full raw text + banner |
+| Policy             | Root / API / session / TUI projection |
+| ------------------ | ------------------------------------- |
+| `unrestricted`     | Full text |
+| `redact-on-return` | Header + deterministically redacted text (secrets/PII/paths) |
+| `local-only`       | Receipt header only (`withheld=true`); raw output is withheld |
 
 Notes:
 
@@ -168,9 +168,10 @@ Notes:
   offline flag is not mutated, so concurrent sub-agents stay isolated.
 - Tools and metadata are sanitized for non-unrestricted runs: sub-agent
   todos, progress activity, error messages, `tool_call` parameters/results,
-  streaming partial text, API/WebSocket frames, activity records, and
-  persisted session JSON all carry only the safe projection. Raw text stays
-  local to `SubAgentRun` / the TUI viewer.
+  streaming partial text, API/WebSocket frames, activity records, the TUI
+  sub-agent viewer, and persisted session JSON all carry only the safe
+  projection. The private-server client does not receive raw output for
+  non-unrestricted runs.
 - `dispatch` accepts an optional per-task `sensitivity`. A task whose declared
   sensitivity exceeds the target agent's `data_sensitivity` is rejected
   before execution and gets a normal safe lifecycle (started/progress/
@@ -275,13 +276,12 @@ While a batch is running (and afterwards, until the next batch), the TUI shows
 a collapsible **Active Sub-Agents** tree above the chat log — one node per
 dispatched task, labelled with the agent name, status (`running`/`done`/`error`),
 and current activity. Clicking a node opens a full-screen `SubAgentViewScreen`
-modal that replays that agent's streaming text, thinking, and tool calls in real
-time via `agent.stream_sub_agent_run()` into a `SubAgentRun`; `Esc` or the
-"Back to root" button returns to the main chat. Runs are kept in the tree for
-review until the next `dispatch` call replaces them. For `redact-on-return`
-and `local-only` agents the modal shows a **raw local view** banner: the TUI
-sees the agent's raw output, but the root result, API/WebSocket frames,
-activity record, and persisted session only receive the safe projection.
+modal that replays the safe streaming text, thinking, and tool-call projections
+received over the private server's WebSocket; `Esc` or the "Back to root"
+button returns to the main chat. Runs are kept in the tree for review until the
+next `dispatch` call replaces them. For `redact-on-return` and `local-only`
+agents the modal displays a **safe client view** banner and only the redacted or
+receipt-only projection. Raw output is not sent to the client.
 
 ## Configuring multiple pools
 
@@ -322,14 +322,14 @@ agent-pools:
     agents:
       - name: code-writer
         model: codellama:13b
-        profile: coding
+        profile: coder
         backend:
           type: ollama
           base_url: http://localhost:11434
 
       - name: code-reviewer
         model: deepseek-coder:6.7b
-        profile: coding
+        profile: coder
         backend:
           type: ollama
           base_url: http://localhost:11434
@@ -342,7 +342,7 @@ agent-pools:
     agents:
       - name: deep-researcher
         model: gpt-4o
-        profile: research
+        profile: researcher
         backend:
           type: openai
           base_url: ${OPENAI_BASE_URL}

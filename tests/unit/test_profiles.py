@@ -14,6 +14,7 @@ from oli_bot.models import TextChunk
 from oli_bot.profiles.manager import ProfileManager
 from oli_bot.sessions import ConversationStore, Session, WorkspaceManager
 from oli_bot.tools.manager import BuiltinToolManager
+from tests.api_auth_helpers import install_test_auth
 
 _PROFILE_BODIES = {
     "default": "# default\n\nYou are a helpful assistant.\n",
@@ -63,7 +64,7 @@ def _make_harness(backend, profiles_dir, profile_name="default") -> Agent:
 class _API:
     def __init__(self, application: FastAPI, tmp_path, profiles_dir):
         self.application = application
-        self.client = TestClient(application)
+        self.client = TestClient(application, headers=install_test_auth(application))
         self.tmp_path = tmp_path
         self.profiles_dir = profiles_dir
 

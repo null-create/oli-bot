@@ -13,3 +13,42 @@ class RenameSessionBody(BaseModel):
 
 class SetWorkspaceBody(BaseModel):
     path: str = ""
+    permission: str | None = None
+
+
+class ModeBody(BaseModel):
+    mode: str = ""
+
+
+class ModelBody(BaseModel):
+    model: str = ""
+    name: str = ""
+    actual: str | None = None
+    tier: str | None = None
+
+
+class TierBody(BaseModel):
+    tier: str = "large"
+
+
+class ToggleBody(BaseModel):
+    enabled: bool | None = None
+
+    model_config = {"extra": "forbid"}
+
+
+class ServerBody(BaseModel):
+    name: str = ""
+    url: str = ""
+
+
+class ServerModelBody(BaseModel):
+    model: str = ""
+
+
+class SessionPurgeBody(BaseModel):
+    server: str | None = None
+
+
+class CreateProfileBody(BaseModel):
+    name: str = ""

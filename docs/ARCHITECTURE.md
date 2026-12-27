@@ -5,31 +5,76 @@
 ```mermaid
 flowchart TD
     User["User Terminal<br/>(Textual TUI Application)"]
-    Chat["chat.py (Main Loop)<br/>- User input handling<br/>- Command processing<br/>- Markdown rendering<br/>- Session management"]
+    Chat["Textual frontend (chat.py)<br/>- User input and commands<br/>- Markdown rendering<br/>- Session UI"]
+    Service["service/ (shared harness)<br/>- ServiceRuntime construction/state<br/>- TurnRunner lifecycle/persistence<br/>- Single dispatch handler"]
     AgentNode["Agent (agent.py)<br/>- Process user input<br/>- Generate tool calls<br/>- Aggregate results<br/>- Maintain context"]
     Tools["Tool Manager (tools/*)<br/>- read_file<br/>- write_file<br/>- run_command<br/>- websearch<br/>- arxiv (search/metadata/read/download)<br/>- notebook<br/>- dispatch"]
-    Perm["Permission System<br/>(mcp_client.py + profiles/perm)<br/>- Validate actions<br/>- Grant/deny<br/>- Session tracking<br/>- Audit logging<br/>- Workspace scope"]
-    Backend["Backend Abstraction (backend.py)<br/>- Unified interface<br/>- Streaming aggregation<br/>- Tool call parsing<br/>- Token management"]
+    Perm["Permission System<br/>(tools/permissions.py + sessions.py + profiles/)<br/>- Profile/session/workspace gates<br/>- Offline and dry-run checks"]
+    Backend["Backend Abstraction (backends/)<br/>- Unified interface<br/>- Streaming aggregation<br/>- Tool call parsing<br/>- Token management"]
     Ollama["Ollama (Local)"]
     OpenAI["OpenAI (Remote)"]
     HF["HuggingFace (Remote/Local)"]
     TUI["TUI Display<br/>- Markdown rendering<br/>- Streaming updates<br/>- Status indicators"]
     SessionStore["Session Persistence<br/>~/.config/oli/sessions/<br/>(JSON + metadata)"]
 
-    User --> Chat --> AgentNode
+    Private["PrivateServer subprocess<br/>loopback port + random token"]
+    API["oli-server API<br/>REST + stateful WS /v1/chat"]
+
+    Chat --> Private
+    User --> Chat
+    Chat -->|"OliClient: REST commands + WS frames"| API
+    Private -->|"spawn + supervise"| API
+    API --> Service --> AgentNode
     AgentNode --> Tools
     AgentNode --> Perm
     Tools --> Backend
     Backend --> Ollama
     Backend --> OpenAI
     Backend --> HF
-    Ollama -->|"Response Stream"| TUI
-    OpenAI -->|"Response Stream"| TUI
-    HF -->|"Response Stream"| TUI
-    TUI -->|"Storage"| SessionStore
+    API -->|"text/tool/permission/question/sub-agent frames"| Chat
+    Chat --> TUI
+    Service -->|"session JSON"| SessionStore
 ```
 
 ---
+
+## Private client/server path
+
+The Textual TUI uses this path exclusively. It starts and supervises a private
+loopback-only `oli-server`; it does not construct a second local agent/runtime.
+
+```mermaid
+flowchart LR
+    Frontend["Textual frontend<br/>chat.py + commands.py + stream.py<br/>OliClient"]
+    Private["PrivateServer<br/>free loopback port + random token<br/>health wait + process-group cleanup"]
+    API["oli-server subprocess<br/>FastAPI REST + WS /v1/chat"]
+    Runtime["ServiceRuntime / TurnRunner<br/>shared agent, tools, MCP, sessions"]
+    Log["private-server.log<br/>child stdout + stderr"]
+
+    Frontend -->|"typed REST commands"| API
+    Frontend -->|"authenticated WebSocket frames"| API
+    Private -->|"spawn + environment token"| API
+    Private --> Log
+    API --> Runtime
+    API -->|"text/tool/permission/question/sub-agent frames"| Frontend
+```
+
+`ClientEvent.turn_id` is local to the client and lets the frontend ignore late
+frames from an interrupted turn. Inner sub-agent `done` frames carry `task_id`
+and do not clear the root turn ID. The server remains the sole owner of the
+agent, tool execution, workspace, MCP children, and persisted sessions.
+
+The WebSocket `load` action rebinds a connection to a saved session without
+erasing it; `clear` remains destructive. Root `done` is emitted after session
+persistence, so the TUI can immediately reload authoritative history and usage.
+Startup and reconnect pump events while awaiting `loaded`/`cleared`
+acknowledgements, avoiding a single-consumer deadlock.
+
+For management mutations, `OliClient` sends `X-Oli-Session-ID`. The server
+creates a lazy connection-scoped `ServiceOperations` facade and loads that
+session only after acquiring the process turn lock. This lets mode, profile,
+session, and server commands preserve the latest socket-persisted history
+without sharing mutable conversation state between WebSocket clients.
 
 ## Data Flow Diagram
 
@@ -40,12 +85,12 @@ flowchart TD
     CmdQ{"Is it a command?<br/>(/help, /config, etc.)"}
     ExecCmd["Execute Command Handler"]
     DispCmd["Display Result"]
-    Proc["agent.py: Process Message<br/>- Add to conversation history<br/>- Generate system prompt<br/>- Format for LLM"]
-    Stream["backend.py: Stream LLM Response<br/>- Connect to backend (Ollama/OpenAI)<br/>- Stream tokens<br/>- Buffer tool calls"]
+    Proc["service/turns.py + agent.py: Process Message<br/>- Add to conversation history<br/>- Generate system prompt<br/>- Format for LLM"]
+    Stream["backends/: Stream LLM Response<br/>- Connect to backend (Ollama/OpenAI)<br/>- Stream tokens<br/>- Buffer tool calls"]
     Tok["Display tokens in TUI"]
     ParseCalls["Parse Tool Calls<br/>- Extract function calls<br/>- Validate schema"]
     PermCheck["Permission Check (permissions.py)<br/>- Tool enabled in profile?<br/>- Workspace boundary OK?<br/>- User approval needed?"]
-    DenyErr["Error"]
+    DenyErr["Return error to agent"]
     Route["tools/manager.py<br/>Route to tool"]
     Exec["tools/*.py<br/>Execute tool<br/>(files, shell, web)"]
     Agg["Aggregate Result<br/>into context"]
@@ -58,7 +103,7 @@ flowchart TD
     Stream --> Tok
     Stream --> ParseCalls
     ParseCalls --> PermCheck
-    PermCheck -->|"DENY"| DenyErr
+    PermCheck -->|"DENY"| DenyErr --> Agg
     PermCheck -->|"GRANT"| Route
     Route --> Exec
     Exec --> Agg
@@ -72,35 +117,36 @@ flowchart TD
 ```mermaid
 flowchart TD
     TC(["Tool Call Generated by Agent"])
-    PC["Permission Check (3-layer model)"]
-    PL["Profile Level<br/>manifests<br/>allow/deny"]
-    SL["Session Level<br/>Runtime<br/>approvals"]
-    TLC["Tool-Level Checks<br/>- SSRF validation (web tools)<br/>- Shell allowlist (shell tool)<br/>- Sensitive files blocklist<br/>- Workspace boundary check<br/>- Path traversal detection"]
-    PassFail{"PASS or FAIL?"}
-    FailDeny["Deny tool call, warn user"]
-    Need["Need approval?<br/>(e.g., write file)"]
-    Prompt["Prompt User"]
-    Grant["GRANT"]
-    PromptDeny["DENY"]
-    ExecGate["EXECUTE"]
-    ExecTool["Execute Tool<br/>Get Result"]
+    Registry{"Registered tool?"}
+    Unknown["Return unknown-tool error"]
+    Profile{"Profile manifest allows?"}
+    ProfileDeny["Return profile-denied error"]
+    Session{"Workspace/sensitive prompt required?"}
+    Prompt["TUI modal or WebSocket permission_request"]
+    Decision{"User decision"}
+    Deny["Return permission-denied error"]
+    Offline{"Offline mode blocks network tool?"}
+    OfflineDeny["Return offline-denied error"]
+    Dry{"Dry-run covers destructive action?"}
+    Preview["Return dry-run preview"]
+    Execute["Execute tool and truncate result"]
 
-    TC --> PC
-    PC --> PL
-    PC --> SL
-    PL --> TLC
-    SL --> TLC
-    TLC --> PassFail
-    PassFail -->|FAIL| FailDeny
-    PassFail -->|PASS| Need
-    Need -->|Yes| Prompt
-    Need -->|No| ExecGate
-    Prompt -->|Yes| Grant
-    Prompt -->|No| PromptDeny
-    Grant --> ExecTool
-    PromptDeny --> ExecTool
-    ExecGate --> ExecTool
+    TC --> Registry
+    Registry -->|No| Unknown
+    Registry -->|Yes| Profile
+    Profile -->|No| ProfileDeny
+    Profile -->|Yes| Session
+    Session -->|Yes| Prompt --> Decision
+    Decision -->|Deny| Deny
+    Decision -->|Once/session| Offline
+    Session -->|No| Offline
+    Offline -->|Yes| OfflineDeny
+    Offline -->|No| Dry
+    Dry -->|Yes| Preview
+    Dry -->|No| Execute
 ```
+
+Structural SSRF and shell-command validation also applies inside the relevant tool handlers. REST auto-approves required prompts with process-lifetime `session` grants; WebSocket clients prompt by default.
 
 ---
 
@@ -109,17 +155,15 @@ flowchart TD
 ```mermaid
 flowchart TD
     subgraph Priority["Backend Selection (Priority Order)"]
-        P1["1. Command-line flag<br/>python chat.py --backend openai"]
-        P2["2. Environment variable<br/>OLI_BACKEND=openai"]
-        P3["3. .env file<br/>OLI_BACKEND=ollama"]
-        P4["4. Config file (~/.config/oli/settings.json)<br/>backend = transformers"]
-        P5["5. Session setting (if resuming)<br/>Load from session metadata"]
-        P6["6. Default (Ollama)<br/>http://localhost:11434"]
-        P1 -->|if unset| P2
-        P2 -->|if unset| P3
-        P3 -->|if unset| P4
-        P4 -->|if unset| P5
-        P5 -->|if unset| P6
+        P1["1. Declared defaults"]
+        P2["2. SDK-standard environment<br/>(supported fallback fields)"]
+        P3["3. OLI_* environment + .env"]
+        P4["4. ~/.config/oli/settings.json"]
+        P5["5. Explicit constructor kwargs<br/>and CLI runtime overrides"]
+        P1 -->|"overridden by"| P2
+        P2 -->|"overridden by"| P3
+        P3 -->|"overridden by"| P4
+        P4 -->|"overridden by"| P5
     end
     subgraph Supported["Supported Backends"]
         B1["ollama - Local via HTTP"]
@@ -176,12 +220,12 @@ flowchart LR
 
     subgraph Run["Sub-agent execution"]
         Backend["Model backend<br/>(must be local/trusted<br/>for confidential/restricted)"]
-        Raw["Raw event stream<br/>kept in SubAgentRun<br/>for local TUI"]
+        Events["Sub-agent event stream<br/>sanitized before return"]
     end
 
     subgraph Return["Return boundary"]
         Policy{"egress policy"}
-        SafeText["Safe projection<br/>- dispatch result<br/>- API/WS frames<br/>- activity record<br/>- session JSON"]
+        SafeText["Safe projection<br/>- dispatch result<br/>- API/WS frames and TUI viewer<br/>- activity record<br/>- session JSON"]
         Redact["redact-on-return:<br/>header + redacted text<br/>(secrets/PII/paths)"]
         Receipt["local-only:<br/>receipt, withheld=true"]
         Free["unrestricted:<br/>full text"]
@@ -192,18 +236,19 @@ flowchart LR
 
     KeepLocal --> Backend
     KeepAll --> Backend
-    Backend --> Raw
-    Raw --> Policy
+    Backend --> Events
+    Events --> Policy
     Free --> SafeText
     Redact --> SafeText
     Receipt --> SafeText
 ```
 
-`stream_sub_agent_run()` folds the raw stream into a `SubAgentRun` (local
-display only), emits safe `SubAgentStarted`/`SubAgentProgress`/`SubAgentCompleted`
-events to the API queue, and returns the safe text used by
-`run_agent_dispatch()`. Todos, progress labels, tool parameters/results,
-errors, and partial streamed text all pass through the same policy. Pre-dispatch
+`stream_sub_agent_run()` folds the stream into server-side run state, emits safe
+`SubAgentStarted`/`SubAgentProgress`/`SubAgentCompleted` events to the API queue,
+and returns the safe text used by `run_agent_dispatch()`. Todos, progress labels,
+tool parameters/results, errors, and partial streamed text all pass through the
+same policy. Only the safe projection reaches the TUI for non-unrestricted runs.
+Pre-dispatch
 rejections (task `sensitivity` above the agent's level) emit the same safe
 lifecycle instead of disappearing. The shared `MCPClientManager` offline flag
 is never mutated, so concurrent public and sensitive runs keep independent
@@ -257,9 +302,9 @@ message.
 ## Voice Mode Loop
 
 `/voice` toggles a background `@work(exclusive=False)` worker (`_run_voice_loop`)
-that runs alongside the normal `_generate_response` worker. All audio I/O is
-blocking and offloaded via `asyncio.to_thread` so the Textual event loop never
-stalls. Everything is local — no network calls.
+that feeds transcribed text into the same client outgoing queue as typed input.
+All audio I/O is blocking and offloaded via `asyncio.to_thread` so the Textual
+event loop never stalls. Everything is local — no network calls.
 
 ```mermaid
 flowchart TD
@@ -275,8 +320,8 @@ flowchart TD
     Res{"audio_path or None"}
     Trans["engine.transcribe(audio_path)<br/>(faster-whisper)"]
     Msg["_handle_user_message(text)"]
-    Pipe["normal chat pipeline<br/>(_generate_response, tool loop)"]
-    Poll["poll self.agent.generating until False"]
+    Pipe["normal client pipeline<br/>(outgoing queue + server tool loop)"]
+    Poll["poll _response_active() until False"]
     Speak["engine.speak(last_assistant_message)<br/>(Piper TTS)"]
 
     V --> H
@@ -376,30 +421,24 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    GenCall["Agent generates tool call:<br/>{'tool': 'builtin__read_file',<br/>'parameters': {'file_path': '/path/to/file.txt'}}"]
-    Dispatch["tools/manager.py<br/>Dispatch to handler"]
-    LoadH["Load handler module"]
-    Exists{"Exists?"}
-    ErrNF["Return error<br/>'Tool not found'"]
-    Perm["Permission Check<br/>- Profile allows tool?<br/>- Session grant exists?<br/>- Tool-level checks pass?"]
-    ErrPerm["Return error<br/>'Permission denied'"]
-    Val["Validate Parameters<br/>- Schema validation<br/>- Type checking<br/>- Required fields"]
-    ErrVal["Return error<br/>'Invalid parameters'"]
-    Run["Execute Tool Function<br/>- Run implementation<br/>- Capture output<br/>- Handle errors"]
-    Fmt["Format Result<br/>- Convert to string<br/>- Truncate if needed<br/>- Sanitize sensitive data"]
+    GenCall["Agent generates built-in tool call"]
+    Gate["tools/permissions.py<br/>Unified permission gate"]
+    Exists{"Registered and allowed?"}
+    Err["Return structured error"]
+    Run["Execute registered handler<br/>Keyword arguments checked by Python"]
+    TypeErr{"Unexpected argument or handler error?"}
+    TypeMessage["Return actionable argument error<br/>or execution error"]
+    Fmt["Convert result to string<br/>and apply model-tier truncation"]
     Ret(["Return result to Agent"])
 
-    GenCall --> Dispatch
-    Dispatch --> Exists
-    Dispatch --> LoadH
-    Exists -->|Yes| Perm
-    Exists -->|No| ErrNF
-    Perm -->|Allowed| Val
-    Perm -->|Denied| ErrPerm
-    Val -->|Valid| Run
-    Val -->|Invalid| ErrVal
-    Run --> Fmt --> Ret
+    GenCall --> Gate --> Exists
+    Exists -->|No| Err --> Ret
+    Exists -->|Yes| Run --> TypeErr
+    TypeErr -->|Yes| TypeMessage --> Ret
+    TypeErr -->|No| Fmt --> Ret
 ```
+
+MCP tools follow the MCP client's registration and call path rather than this built-in handler registry.
 
 ---
 
@@ -408,13 +447,18 @@ flowchart TD
 ```mermaid
 flowchart TD
     W["Workspace: /home/user/project<br/>(Set via /workspace set /home/user/project)"]
-    Check["All file operations checked"]
-    OK["Allowed Paths<br/>✅ /home/user/project/file.txt<br/>✅ /home/user/project/data/input.csv<br/>✅ /home/user/project/../project/file.txt<br/>(normalized to within workspace)"]
-    Bad["Denied Paths<br/>❌ /etc/passwd<br/>❌ /home/user/private/secret.key<br/>❌ /home/user/project/../../etc/hosts<br/>(resolves outside workspace)<br/>❌ ~/.ssh/id_rsa<br/>(sensitive file)"]
+    Check{"Read/shell path checked"}
+    OK["Inside workspace and not sensitive<br/>✅ /home/user/project/file.txt<br/>✅ /home/user/project/data/input.csv"]
+    Prompt["Permission required<br/>⚠ Outside workspace<br/>⚠ Sensitive file or glob pattern"]
+    Decision{"Approved?"}
+    Allow["Allow once or grant session scope"]
+    Deny["Return permission-denied error"]
 
     W --> Check
-    Check --> OK
-    Check --> Bad
+    Check -->|Ordinary inside path| OK
+    Check -->|Outside or sensitive| Prompt --> Decision
+    Decision -->|Yes| Allow
+    Decision -->|No| Deny
 ```
 
 ---
@@ -456,31 +500,15 @@ flowchart LR
     S1["550e8400-e29b-41d4.json"]
     S2["6ba7b810-9dad-11d1.json"]
     S3["..."]
-    Profiles["profiles/ (custom)"]
-    A1["my-analyst/"]
-    A1J["profile.json"]
-    A1S["SKILLS.md"]
-    A1A["AGENTS.md"]
-    R1["my-researcher/"]
-    R1J["profile.json"]
-    R1S["SKILLS.md"]
-    R1A["AGENTS.md"]
+    BuiltInProfiles["oli_bot/profiles/<br/>Bundled profiles"]
 
     Root --> Settings
     Root --> Hosts
     Root --> Sessions
+    BuiltInProfiles --> BundledNote["Each profile may contain<br/>AGENTS.md, SKILLS.md, profile.json"]
     Sessions --> S1
     Sessions --> S2
     Sessions --> S3
-    Root --> Profiles
-    Profiles --> A1
-    A1 --> A1J
-    A1 --> A1S
-    A1 --> A1A
-    Profiles --> R1
-    R1 --> R1J
-    R1 --> R1S
-    R1 --> R1A
 ```
 
 ---
@@ -489,24 +517,23 @@ flowchart LR
 
 ```mermaid
 flowchart TD
-    App["App (ChatApp)<br/>- Main Textual application<br/>- Event loop management<br/>- Screen stack"]
-    Primary["PrimaryScreen"]
-    ModeBar["ModeBar"]
-    ConfigModal["ConfigModal"]
-    Palette["Command Palette"]
-    ChatDisp["Chat Display (scrollable)"]
-    UserInput["User Input (editable)"]
-    StatusBar["Status Bar (info)"]
-    ContextDisp["Context Display (model/profile)"]
+    App["OliBot (oli_bot/chat.py)<br/>Textual app and client supervisor"]
+    Base["Frontend support<br/>chat_base.py + commands.py"]
+    Stream["TurnStream / SubAgentFrameReducer<br/>oli_bot/stream.py"]
+    Client["OliClient + PrivateServer<br/>client.py + server.py"]
+    Log["#chat-log<br/>messages + ToolCallsPanel"]
+    Input["#chat-input"]
+    Panels["#top-bar + #status-bar<br/>#todo-panel + #sub-agent-tree"]
+    Modals["Modal screens<br/>permission/question/config/model/server/session/MCP/workspace"]
 
-    App --> Primary
-    App --> ModeBar
-    App --> ConfigModal
-    App --> Palette
-    Primary --> ChatDisp
-    Primary --> UserInput
-    Primary --> StatusBar
-    Primary --> ContextDisp
+    App --> Base
+    App --> Stream
+    App --> Client
+    App --> Log
+    App --> Input
+    App --> Panels
+    App --> Modals
+    Stream --> Log
 ```
 
 ---
@@ -515,9 +542,9 @@ flowchart TD
 
 | Pattern             | Usage                | Location         |
 | ------------------- | -------------------- | ---------------- |
-| **Factory**         | Backend creation     | backend.py       |
-| **Strategy**        | Tool implementations | tools/\*.py      |
-| **Observer**        | Textual events       | views.py         |
+| **Factory**         | Backend creation     | backends/        |
+| **Strategy**        | Tool implementations | tools/*.py       |
+| **Observer**        | Textual/client events | chat.py, stream.py |
 | **Builder**         | Config precedence    | settings.py      |
 | **Adapter**         | Backend interface    | backends/        |
 | **Registry**        | Tool management      | tools/manager.py |
@@ -529,26 +556,22 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    subgraph dev["Local Development"]
-        U1["User"] --> T1["Terminal"] --> C1["chat.py"] --> O1["Ollama (local)"]
+    subgraph local["Local TUI"]
+        User["User"] --> TUI["oli Textual frontend"]
+        TUI --> Private["PrivateServer"]
+        Private --> Server["loopback oli-server"]
+        Server --> Backend["Configured model backend"]
     end
-    subgraph team["Team with Pool"]
-        Us["Users"] --> RootT["chat.py (root)"]
-        RootT --> An["Analyst (OpenAI)"]
-        RootT --> Se["Search (TF)"]
-        RootT --> Co["Coder (Local)"]
+    subgraph pool["Optional agent pool"]
+        Server --> Root["Root agent"]
+        Root --> LocalAgent["Local sub-agent"]
+        Root --> RemoteAgent["Remote sub-agent"]
     end
-    subgraph docker["Docker Container"]
-        Cont["Container"] --> C3["chat.py"]
-        C3 --> OA["OpenAI API"]
-        C3 --> HFInf["HF Inference API"]
-    end
-    subgraph hybrid["Hybrid (Local + Cloud)"]
-        U4["User"] --> R4["chat.py (Ollama root)"]
-        R4 --> Quick["Quick tasks (GPT)"]
-        R4 --> Slow["Slow tasks (HF)"]
-        R4 --> Loc["Local analysis"]
+    subgraph docker["Docker"]
+        Client["API client"] --> Published["127.0.0.1:9734"]
+        Published --> Container["oli-server container"]
+        Container --> RemoteBackend["Configured remote/local backend"]
     end
 ```
 
-This comprehensive architecture reference provides a complete understanding of how oli-bot components interact, data flows through the system, and key decision points in execution paths.
+The TUI always communicates with its agent through a private loopback server. Standalone API clients use the same REST/WebSocket surface directly. Pool delegates are created inside the server runtime, not as separate frontend processes.

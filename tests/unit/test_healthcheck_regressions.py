@@ -35,6 +35,7 @@ from oli_bot.models import (
 )
 from oli_bot.sessions import ConversationStore, Session, _validate_session_id
 from oli_bot.tools.manager import BuiltinToolManager
+from tests.api_auth_helpers import install_test_auth
 
 
 # --------------------------------------------------------------------------- #
@@ -76,7 +77,7 @@ def test_store_rejects_traversal_session_id(tmp_path):
 def test_session_api_rejects_traversal_id(tmp_path):
     store = ConversationStore(sessions_dir=tmp_path / "sessions")
     api_server.app.state.session_store = store
-    client = TestClient(api_server.app)
+    client = TestClient(api_server.app, headers=install_test_auth(api_server.app))
     resp = client.get("/v1/sessions/../../settings")
     assert resp.status_code in (400, 404, 422)
 
@@ -144,7 +145,7 @@ def test_sse_does_not_duplicate_tool_round_text():
     application.state.config = config
     api_server._wire_todo_relay(agent)
 
-    client = TestClient(application)
+    client = TestClient(application, headers=install_test_auth(application))
     resp = client.post(
         "/v1/chat/completions",
         json={"stream": True, "messages": [{"role": "user", "content": "go"}]},
@@ -219,7 +220,7 @@ def _make_ws_harness(backend, tmp_path):
     )
     application.state.session_locks = {}
     api_server._wire_todo_relay(agent)
-    return TestClient(application)
+    return TestClient(application, headers=install_test_auth(application))
 
 
 def test_websocket_accumulates_tokens_across_turns(tmp_path):

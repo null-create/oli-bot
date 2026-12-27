@@ -2,15 +2,21 @@
 
 from typing import Any, Dict, List, Optional
 
-from ..agent import sanitize_tool_history
+from fastapi import Request
+
+from .deps import get_session_server
 from ..models import Message
-from ..sessions import ConversationStore, _message_from_dict
+from ..service.turns import (
+    create_conversation,
+    load_conversation,
+    save_conversation,
+)
+from ..sessions import ConversationStore
 from .constants import SESSION_SERVER
 
 
 def _session_meta(session: Dict[str, Any]) -> Dict[str, Any]:
-    """Reduce a stored session dict to the metadata browsers need after a
-    ``session_created`` notification."""
+    """Reduce a stored session dict to the metadata browsers need."""
     return {
         "id": session.get("id", ""),
         "name": session.get("name", ""),
@@ -24,9 +30,10 @@ def _session_meta(session: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def _session_created_frame(store: ConversationStore, session_id: str) -> Dict[str, Any]:
-    """Build a ``session_created`` frame carrying the stored session's meta."""
-    data = store.load_session(SESSION_SERVER, session_id) or {}
+def _session_created_frame(
+    store: ConversationStore, session_id: str, server: str = SESSION_SERVER
+) -> Dict[str, Any]:
+    data = store.load_session(server, session_id) or {}
     return {"type": "session_created", "data": {"session": _session_meta(data)}}
 
 
@@ -38,45 +45,32 @@ def _persist_session(
     total_tokens: int,
     tokens_estimated: bool,
     todos: Optional[List[dict]] = None,
+    server: str = SESSION_SERVER,
 ) -> str:
-    """Save a WebSocket conversation turn to the shared store.
-
-    Returns the (possibly new) session id — the store recreates a session
-    under a fresh UUID when the file is missing or corrupt.
-    """
-    return store.save_session(
-        server=SESSION_SERVER,
-        session_id=session_id,
-        messages=messages,
-        model=str(agent.backend.model or ""),
-        profile=agent.profile_name or "",
-        total_tokens=total_tokens,
-        tokens_estimated=tokens_estimated,
-        todos=todos,
+    return save_conversation(
+        store,
+        agent,
+        server,
+        session_id,
+        messages,
+        total_tokens,
+        tokens_estimated,
+        todos,
     )
 
 
 def _load_conversation(
-    store: ConversationStore, agent: Any, session_id: str
+    store: ConversationStore,
+    agent: Any,
+    session_id: str,
+    server: str = SESSION_SERVER,
 ) -> tuple[str, List[Message], int, bool]:
-    """Load a session's persisted messages and cumulative token totals.
+    return load_conversation(store, agent, session_id, server)
 
-    If the file is missing or corrupt a fresh session is created and its new
-    id is returned so the caller can tell the client via ``session_created``.
-    """
-    data = store.load_session(SESSION_SERVER, session_id)
-    if data is None:
-        agent_backend = getattr(agent, "backend", None)
-        new_id = store.create_session(
-            server=SESSION_SERVER,
-            model=str(getattr(agent_backend, "model", "") or ""),
-            profile=agent.profile_name or "",
-            system_prompt=agent.system_prompt or "",
-        )
-        return new_id, [], 0, False
-    messages = sanitize_tool_history(
-        [_message_from_dict(m) for m in data.get("messages", [])]
-    )
-    total_tokens = int(data.get("total_tokens") or 0)
-    tokens_estimated = bool(data.get("total_tokens_estimated"))
-    return session_id, messages, total_tokens, tokens_estimated
+
+def _request_session_server(request: Request) -> str:
+    return get_session_server(request)
+
+
+def _new_session(store: ConversationStore, agent: Any, server: str) -> str:
+    return create_conversation(store, agent, server)

@@ -12,7 +12,11 @@ services:
       - OLI_OLLAMA_BASE_URL=http://host.docker.internal:11434
       - OLI_LOG_FILE=/app/logs/backend.ndjson
     ports:
-      - "9734:9734"
+      # Loopback only on the host. The container itself binds 0.0.0.0 (the
+      # Dockerfile passes --host 0.0.0.0) so the published port can reach it,
+      # but nothing outside this machine can. Publishing "9734:9734" would
+      # expose a shell-capable agent on every interface.
+      - "127.0.0.1:9734:9734"
     restart: "unless-stopped"
     working_dir: /app
     volumes:

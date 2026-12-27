@@ -1,6 +1,6 @@
 # Configuration
 
-oli is configured via `AppConfig` in `config.py`, a `pydantic-settings` `BaseSettings` subclass. All settings are overridable with `OLI_*` environment variables or a `.env` file at the repo root.
+oli is configured via `AppConfig` in `oli_bot/config.py`, a `pydantic-settings` `BaseSettings` subclass. Settings can be overridden with `OLI_*` environment variables or a `.env` file beside the package (the repository root for a source checkout). `SettingsManager` resolves `~/.config/oli/settings.json` and exposes the same values through `/config` and `GET/PUT /v1/config`.
 
 ## Precedence
 
@@ -14,25 +14,29 @@ Settings are resolved in this order (highest wins):
 
 Empty API-key strings in `settings.json` are treated as unset and fall through to the env layer, so saving a blank key via `/config` does not clobber a real `.env` secret.
 
-If `~/.config/oli/settings.json` does not exist, it is auto-created on first load as a snapshot of the resolved configuration: `OLI_*` env vars (or a loaded `.env`) where set, and `AppConfig` defaults from `config.py` otherwise. Values baked in at creation time then take precedence over later `.env` edits (per the ordering above).
+If `~/.config/oli/settings.json` does not exist, it is auto-created on first load from `AppConfig`, including environment overrides and declared defaults. Values baked in at creation time then take precedence over later `.env` edits (per the ordering above).
 
 ## Settings
+
+The table lists defaults from `DEFAULT_SETTINGS`, which `SettingsManager` uses for missing settings keys. A newly created settings file is instead serialized from `AppConfig` (including environment overrides). Where those sources differ, both values are shown. `SETTINGS_FLAT_MAP` in `oli_bot/settings.py` is the authoritative list of API/UI keys.
 
 | Setting                      | Default                                | Env var                        | Description                                                                                                                                       |
 | ---------------------------- | -------------------------------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `backend`                    | `ollama`                               | `OLI_BACKEND`                  | Backend: `ollama`, `openai`, `huggingface`, `transformers`                                                                                        |
 | `openai_api_key`             | `""`                                   | `OLI_OPENAI_API_KEY`           | OpenAI API key                                                                                                                                    |
 | `openai_base_url`            | `https://api.openai.com/v1`            | `OLI_OPENAI_BASE_URL`          | OpenAI-compatible base URL                                                                                                                        |
-| `openai_model`               | `gpt-4o`                               | `OLI_OPENAI_MODEL`             | OpenAI large model                                                                                                                                |
-| `openai_small_model`         | `gpt-4o-mini`                          | `OLI_OPENAI_SMALL_MODEL`       | OpenAI small model                                                                                                                                |
+| `openai_model`               | `gpt-5` (new file: `""`)               | `OLI_OPENAI_MODEL`             | OpenAI large model                                                                                                                                |
+| `openai_small_model`         | `gpt-5-mini` (new file: `""`)          | `OLI_OPENAI_SMALL_MODEL`       | OpenAI small model                                                                                                                                |
+| `openai_optional_headers`    | `{}`                                   | `OLI_OPENAI_OPTIONAL_HEADERS`  | Optional JSON headers included in OpenAI-compatible requests                                                                                      |
 | `openai_vision_style`        | `openai`                               | `OLI_OPENAI_VISION_STYLE`      | Vision content-block style: `openai` (default `image_url`) or `bedrock` (Bedrock-native `image` blocks for Kong/LiteLLM proxies fronting Bedrock) |
 | `openai_responses_enabled`   | `false`                                | `OLI_OPENAI_RESPONSES_ENABLED` | Use the OpenAI Responses API (`/v1/responses`) instead of Chat Completions for the OpenAI backend                                             |
 | `ollama_base_url`            | `http://localhost:11434`               | `OLI_OLLAMA_BASE_URL`          | Ollama server URL                                                                                                                                 |
-| `ollama_model`               | `ollama`                               | `OLI_OLLAMA_MODEL`             | Ollama large model                                                                                                                                |
+| `ollama_model`               | `""` (new file: `ollama`)              | `OLI_OLLAMA_MODEL`             | Ollama large model                                                                                                                                |
 | `ollama_small_model`         | `""`                                   | `OLI_OLLAMA_SMALL_MODEL`       | Ollama small model                                                                                                                                |
+| `ollama_context_window`      | `8192`                                 | `OLI_OLLAMA_CONTEXT_WINDOW`    | Ollama context-window size (`AppConfig` field: `ollama_ctx_size`)                                                                                  |
 | `huggingface_base_url`       | `https://api-inference.huggingface.co` | `OLI_HUGGINGFACE_BASE_URL`     | HuggingFace Inference base URL                                                                                                                    |
-| `huggingface_model`          | `gpt-4o`                               | `OLI_HUGGINGFACE_MODEL`        | HuggingFace large model                                                                                                                           |
-| `huggingface_small_model`    | `gpt-4o-mini`                          | `OLI_HUGGINGFACE_SMALL_MODEL`  | HuggingFace small model                                                                                                                           |
+| `huggingface_model`          | `""`                                   | `OLI_HUGGINGFACE_MODEL`        | HuggingFace large model                                                                                                                           |
+| `huggingface_small_model`    | `""`                                   | `OLI_HUGGINGFACE_SMALL_MODEL`  | HuggingFace small model                                                                                                                           |
 | `huggingface_api_key`        | `""`                                   | `OLI_HUGGINGFACE_API_KEY`      | HuggingFace API key                                                                                                                               |
 | `huggingface_remote`         | `false`                                | `OLI_HUGGINGFACE_REMOTE`       | Use remote HF Inference API (`true`) or local server (`false`)                                                                                    |
 | `transformers_model`         | `""`                                   | `OLI_TRANSFORMERS_MODEL`       | Model name or local path for the Transformers backend                                                                                             |
@@ -65,8 +69,13 @@ If `~/.config/oli/settings.json` does not exist, it is auto-created on first loa
 | `offline_mode`               | `true`                                 | `OLI_OFFLINE_MODE`             | Block network access for web tools and MCP servers                                                                                                |
 | `use_oauth`                  | `false`                                | `OLI_USE_OAUTH`                | Use OAuth 2.1 (PKCE + dynamic client registration) for HTTP MCP servers added without an API token                                                |
 | `log_file`                   | `logs/backend.ndjson`                  | `OLI_LOG_FILE`                 | Path for NDJSON backend log file                                                                                                                  |
-| `log_level`                  | `INFO`                                 | `OLI_LOG_LEVEL`                | Logging level: `DEBUG`, `INFO`, `WARNING`, `ERROR`                                                                                                |
+| `log_level`                  | `INFO`                                 | `OLI_LOG_LEVEL`                | In-panel debug-result detail; NDJSON file logging itself remains at `DEBUG`                                                                       |
+| `profiles_dir`               | `profiles`                             | `OLI_PROFILES_DIR`             | Settings/API path field; the runtime currently loads built-in profiles from `oli_bot/profiles/`                                                   |
+| `logs_dir`                   | `logs`                                 | `OLI_LOGS_DIR`                 | Directory for API attachment files                                                                        |
 | `default_profile`            | `default`                              | `OLI_DEFAULT_PROFILE`          | Profile loaded on TUI startup when `--profile` is not passed; set persistently via `/config` → Session & Workspace                                |
+| `session_auto_save`          | `true`                                 | —                              | Session form/API setting; current turn persistence is managed by `TurnRunner`                                                                     |
+| `session_resume_prompt`      | `true`                                 | —                              | Legacy session form/API setting; current startup does not display a resume prompt                                                                 |
+| `workspace_max_workspaces`   | `20`                                   | —                              | Settings form/API value; `WorkspaceManager` currently uses its own constant of 20                                                                |
 | `voice_whisper_model`        | `base`                                 | `OLI_VOICE_WHISPER_MODEL`      | faster-whisper model size: `tiny`/`base`/`small`/`medium`/`large`                                                                                 |
 | `voice_piper_model`          | `en_US-lessac-medium.onnx`             | `OLI_VOICE_PIPER_MODEL`        | Path to the local Piper TTS `.onnx` model file                                                                                                    |
 | `voice_sample_rate`          | `16000`                                | `OLI_VOICE_SAMPLE_RATE`        | Mic sample rate in Hz (required by WebRTC VAD)                                                                                                    |
@@ -74,12 +83,13 @@ If `~/.config/oli/settings.json` does not exist, it is auto-created on first loa
 | `voice_vad_aggressiveness`   | `2`                                    | `OLI_VOICE_VAD_AGGRESSIVENESS` | WebRTC VAD aggressiveness `0`–`3`; higher rejects more noise                                                                                      |
 | `voice_silence_timeout_ms`   | `800`                                  | `OLI_VOICE_SILENCE_TIMEOUT_MS` | Stop recording after this much consecutive silence                                                                                                |
 | `voice_max_record_seconds`   | `15`                                   | `OLI_VOICE_MAX_RECORD_SECONDS` | Hard cap on a single recording                                                                                                                    |
-| `api_host`                   | `0.0.0.0`                              | `OLI_API_HOST`                 | `oli-server` bind address                                                                                                                         |
+| `api_host`                   | `127.0.0.1`                            | `OLI_API_HOST`                 | `oli-server` bind address. Loopback by default; set `0.0.0.0` to expose it (the server still requires a bearer token)                             |
 | `api_port`                   | `9734`                                 | `OLI_API_PORT`                 | `oli-server` listen port                                                                                                                          |
 | `api_profile`                | `default`                              | `OLI_API_PROFILE`              | Profile loaded by `oli-server`                                                                                                                    |
 | `api_mode`                   | `agent`                                | `OLI_API_MODE`                 | Agent mode for `oli-server` (`agent`, `ask`, `plan`, `chat`)                                                                                      |
+| `api_allowed_origins`        | `""`                                   | `OLI_API_ALLOWED_ORIGINS`      | Comma-separated browser origins allowed to call the API, on top of same-origin loopback requests                                                  |
 | `api_permission_mode`        | `prompt`                               | `OLI_API_PERMISSION_MODE`      | WebSocket permission policy: `prompt` asks the client; `auto` keeps the legacy auto-approve behaviour. REST always auto-approves.                 |
-| `api_permission_timeout`     | `120.0`                                | `OLI_API_PERMISSION_TIMEOUT`   | Seconds to wait for a WebSocket `permission_response` before denying                                                                              |
+| `api_permission_timeout`     | `120.0`                                | `OLI_API_PERMISSION_TIMEOUT`   | Seconds to wait for a WebSocket `permission_response` before denying; `0` waits indefinitely until response, interrupt, or disconnect              |
 
 > The `/config` screen renders every setting above, and `GET/PUT /v1/config`
 > exposes the same flat field names for browser clients.
@@ -88,12 +98,12 @@ If `~/.config/oli/settings.json` does not exist, it is auto-created on first loa
 
 ```bash
 # Override settings via env vars
-OLI_MAX_MESSAGES=200 OLI_MAX_TOOL_ITERATIONS=10 python chat.py
+OLI_MAX_MESSAGES=200 OLI_MAX_TOOL_ITERATIONS=10 oli
 
 # Use a .env file
 echo 'OLI_BACKEND=openai' >> .env
 echo 'OLI_OPENAI_API_KEY=sk-...' >> .env
-python chat.py
+oli
 
 # Edit settings at runtime
 /config   # opens the TUI configuration screen
@@ -134,7 +144,7 @@ oli --use-pool
 
 ## Sessions
 
-Conversations are automatically saved as JSON under `~/.config/oli/sessions/<server>/`. On startup without `--resume-last` or `--load-session`, if a previous session exists you'll be prompted to resume or start fresh. Manage sessions at runtime via `/sessions`.
+Conversations are automatically saved as JSON under `~/.config/oli/sessions/<server>/`. Startup without session flags creates a new session in the fresh private server. Use `--resume-last` to resume the newest session for the active server or `--load-session <uuid>` to load a specific one. Manage sessions at runtime via `/sessions`.
 
 The profile loaded at startup is determined by this priority order:
 

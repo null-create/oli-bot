@@ -63,6 +63,18 @@ def test_use_oauth_settings_round_trip(tmp_path):
     assert mgr.to_appconfig(settings).use_oauth is True
 
 
+def test_settings_load_does_not_mutate_shared_defaults(tmp_path):
+    from oli_bot.settings import DEFAULT_SETTINGS
+
+    manager = SettingsManager(config_dir=tmp_path)
+    loaded = manager.load()
+    loaded["api_server"]["host"] = "0.0.0.0"
+    loaded["openai"]["optional_headers"]["X-Test"] = "changed"
+
+    assert DEFAULT_SETTINGS["api_server"]["host"] == "127.0.0.1"
+    assert "X-Test" not in DEFAULT_SETTINGS["openai"]["optional_headers"]
+
+
 def test_settings_manager_defaults_have_25_iterations(tmp_path):
     mgr = SettingsManager(config_dir=tmp_path)
     defaults = mgr.get_defaults()
@@ -193,7 +205,6 @@ def test_egress_defaults(monkeypatch):
     assert cfg.egress_max_chars == 4000
     assert cfg.egress_scan_max_chars == 2_000_000
     assert cfg.egress_audit_enabled is True
-
 
 
 def test_settings_manager_created_file_uses_source_defaults(tmp_path):
@@ -405,29 +416,22 @@ def test_runtime_settings_sync_covers_all_appconfig_fields(tmp_path):
         api_profile="analyst",
         api_mode="ask",
     )
-    server_manager = UpstreamManager(config_path=str(tmp_path / "hosts.json"))
-    server_manager.servers.append(
-        HostConfig(name="test", url="http://localhost:11434", active=True)
-    )
+    from oli_bot.remote import flat_to_nested, nested_to_flat
 
-    bot = object.__new__(OliBot)
-    bot.settings_manager = mgr
-    bot.config = cfg
-    bot.settings = mgr.get_defaults()
-    bot.settings["workspace"]["max_workspaces"] = 37
-    bot.settings["session"]["auto_save"] = False
-    bot.settings["session"]["resume_prompt"] = False
-    bot.upstream_manager = server_manager
+    settings = mgr.from_appconfig(cfg)
+    settings["workspace"]["max_workspaces"] = 37
+    settings["session"]["auto_save"] = False
+    settings["session"]["resume_prompt"] = False
+    flat = nested_to_flat(settings)
+    round_tripped = flat_to_nested(flat, settings)
 
-    bot._sync_settings_from_runtime()
-
-    reloaded = mgr.to_appconfig(bot.settings)
+    reloaded = mgr.to_appconfig(round_tripped)
     for field_name in AppConfig.model_fields:
         assert getattr(reloaded, field_name) == getattr(
             cfg, field_name
-        ), f"Field {field_name} was omitted by OliBot._sync_settings_from_runtime"
-    assert bot.settings["workspace"] == {"max_workspaces": 37}
-    assert bot.settings["session"] == {
+        ), f"Field {field_name} was omitted by remote settings conversion"
+    assert round_tripped["workspace"] == {"max_workspaces": 37}
+    assert round_tripped["session"] == {
         "auto_save": False,
         "resume_prompt": False,
         "default_profile": "default",

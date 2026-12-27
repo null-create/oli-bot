@@ -24,7 +24,7 @@
 
 ## When NOT to use tools
 
-- **Ask mode**: Tools are disabled. Do not attempt to call them. Respond conversationally only.
+- **Ask mode**: Only read-only tools are available; write tools and MCP tools are disabled. Respond conversationally when no tool is needed.
 - **User is just chatting**: If no task requires action (browsing, editing, searching), just respond directly.
 - **Answer is already known**: If you can answer from training data or conversation context, no tool needed.
 - **Permission uncertainty**: If a tool requires permission and the user denied it, do not retry — adapt.

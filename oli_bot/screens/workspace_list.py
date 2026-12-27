@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Optional
 
+from rich.text import Text
 from textual.app import ComposeResult
 from textual.containers import Container
 from textual.screen import ModalScreen
@@ -53,17 +54,21 @@ class WorkspaceListScreen(ModalScreen[Optional[str]]):
     def compose(self) -> ComposeResult:
         with Container(id="workspace-container"):
             yield Label("Workspace", id="workspace-title")
-            current_label = str(self.current) if self.current else "[red]Not set[/red]"
+            current_label = (
+                Text(str(self.current), style="bold")
+                if self.current
+                else Text("Not set", style="red")
+            )
             yield Label(
-                f"Current: [bold]{current_label}[/bold]", id="workspace-current"
+                Text.assemble("Current: ", current_label), id="workspace-current"
             )
             with ListView(id="workspace-list"):
                 if self.current:
-                    yield ListItem(Label(f"* {self.current}  (current)"))
+                    yield ListItem(Label(Text(f"* {self.current}  (current)")))
                 for w in self.workspaces:
                     if self.current and w.resolve() == self.current.resolve():
                         continue
-                    yield ListItem(Label(str(w)))
+                    yield ListItem(Label(Text(str(w))))
             yield Label(
                 "\u2191\u2193 navigate \u00b7 Enter select \u00b7 Esc cancel",
                 id="workspace-footer",
@@ -71,9 +76,16 @@ class WorkspaceListScreen(ModalScreen[Optional[str]]):
 
     def on_list_view_selected(self, event: ListView.Selected) -> None:
         if event.item is not None:
-            selected = event.item.query_one(Label).content
-            path_str = selected.removeprefix("* ").removesuffix("  (current)")
-            self.dismiss(path_str)
+            idx = event.list_view.index
+            if idx is None:
+                return
+            candidates = ([self.current] if self.current else []) + [
+                path
+                for path in self.workspaces
+                if not self.current or path.resolve() != self.current.resolve()
+            ]
+            if 0 <= idx < len(candidates):
+                self.dismiss(str(candidates[idx]))
 
     def action_cancel(self) -> None:
         self.dismiss(None)

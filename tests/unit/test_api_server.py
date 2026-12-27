@@ -30,6 +30,7 @@ from oli_bot.models import (
 )
 from oli_bot.sessions import Session
 from oli_bot.tools.manager import BuiltinToolManager
+from tests.api_auth_helpers import AUTH_HEADER, install_test_auth
 
 
 class _TextStub:
@@ -281,7 +282,7 @@ def _make_harness(backend) -> Agent:
 class _API:
     def __init__(self, application: FastAPI):
         self.application = application
-        self.client = TestClient(application)
+        self.client = TestClient(application, headers=install_test_auth(application))
 
     def reset(self, backend) -> None:
         self.application.state.agent = _make_harness(backend)
@@ -426,7 +427,7 @@ def test_chat_completions_serialized_under_concurrency(api):
 
     async def _run():
         async with httpx.AsyncClient(
-            transport=transport, base_url="http://testserver"
+            transport=transport, base_url="http://testserver", headers=AUTH_HEADER
         ) as client:
             payload = {"messages": [{"role": "user", "content": "x"}]}
             return await asyncio.gather(_post(client, payload), _post(client, payload))

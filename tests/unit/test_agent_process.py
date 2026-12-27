@@ -305,8 +305,8 @@ async def test_tool_loop_event_ordering_and_synced_messages():
 
 @pytest.mark.asyncio
 async def test_sync_back_precedes_consumer_appending_final_assistant_on_done():
-    """Regression: chat.py's _generate_response appends a final assistant
-    Message to the caller's list the instant it observes a Done event. If
+    """Regression: the agent appends a final assistant Message to the
+    caller's list the instant it observes a Done event. If
     `_sync_back` ran after that yield (and recomputed its offset from
     `len(original)` at that later point), the tool-call/tool-result pair
     would be dropped, leaving an orphaned tool message with no matching

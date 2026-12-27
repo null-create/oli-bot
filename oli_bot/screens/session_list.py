@@ -4,6 +4,7 @@ from textual import work
 from textual.app import ComposeResult
 from textual.containers import Container
 from textual.screen import ModalScreen
+from rich.text import Text
 from textual.widgets import Label, ListItem, ListView
 
 from .confirm import ConfirmScreen
@@ -67,8 +68,12 @@ class SessionListScreen(ModalScreen[tuple | None]):
                     )
                     yield ListItem(
                         Label(
-                            f"{marker}[bold]{short_id}[/bold] — {s['name']} "
-                            f"({s['msg_count']} msgs, {updated})"
+                            Text.assemble(
+                                marker,
+                                (short_id, "bold"),
+                                f" — {s.get('name', '')} "
+                                f"({s.get('msg_count', 0)} msgs, {updated})",
+                            )
                         )
                     )
             yield Label(

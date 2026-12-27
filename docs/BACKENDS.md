@@ -34,10 +34,10 @@ Connects to a local Ollama server. Default URL: `http://localhost:11434`.
 | Setting              | Default                  | Env var                  |
 | -------------------- | ------------------------ | ------------------------ |
 | `ollama_base_url`    | `http://localhost:11434` | `OLI_OLLAMA_BASE_URL`    |
-| `ollama_model`       | `ollama`                 | `OLI_OLLAMA_MODEL`       |
+| `ollama_model`       | `""` (`DEFAULT_SETTINGS`) / `ollama` (new file/`AppConfig`) | `OLI_OLLAMA_MODEL`       |
 | `ollama_small_model` | `""`                     | `OLI_OLLAMA_SMALL_MODEL` |
 
-Multiple Ollama servers can be configured via `/servers` and persisted to `ollama_hosts.json`. Switch between them with `/servers switch <name>`.
+Multiple upstream servers can be configured via `/servers` and persisted to `~/.config/oli/hosts.json`. Switch between them with `/servers switch <name>`.
 
 ## OpenAI
 
@@ -47,8 +47,9 @@ Works with the OpenAI API or any compatible endpoint (Azure, local proxies, etc.
 | -------------------------- | --------------------------- | ------------------------------ |
 | `openai_api_key`           | `""`                        | `OLI_OPENAI_API_KEY`           |
 | `openai_base_url`          | `https://api.openai.com/v1` | `OLI_OPENAI_BASE_URL`          |
-| `openai_model`             | `gpt-4o`                    | `OLI_OPENAI_MODEL`             |
-| `openai_small_model`       | `gpt-4o-mini`               | `OLI_OPENAI_SMALL_MODEL`       |
+| `openai_model`             | `gpt-5` (`DEFAULT_SETTINGS`) / `""` (new file/`AppConfig`) | `OLI_OPENAI_MODEL`             |
+| `openai_small_model`       | `gpt-5-mini` (`DEFAULT_SETTINGS`) / `""` (new file/`AppConfig`) | `OLI_OPENAI_SMALL_MODEL`       |
+| `openai_optional_headers`  | `{}`                      | `OLI_OPENAI_OPTIONAL_HEADERS`  |
 | `openai_vision_style`      | `openai`                    | `OLI_OPENAI_VISION_STYLE`      |
 | `openai_responses_enabled` | `false`                     | `OLI_OPENAI_RESPONSES_ENABLED` |
 
@@ -73,8 +74,8 @@ Supports two modes controlled by `huggingface_remote`:
 | Setting                   | Default                                | Env var                       |
 | ------------------------- | -------------------------------------- | ----------------------------- |
 | `huggingface_base_url`    | `https://api-inference.huggingface.co` | `OLI_HUGGINGFACE_BASE_URL`    |
-| `huggingface_model`       | `gpt-4o`                               | `OLI_HUGGINGFACE_MODEL`       |
-| `huggingface_small_model` | `gpt-4o-mini`                          | `OLI_HUGGINGFACE_SMALL_MODEL` |
+| `huggingface_model`       | `""`                                   | `OLI_HUGGINGFACE_MODEL`       |
+| `huggingface_small_model` | `""`                                   | `OLI_HUGGINGFACE_SMALL_MODEL` |
 | `huggingface_api_key`     | `""`                                   | `OLI_HUGGINGFACE_API_KEY`     |
 | `huggingface_remote`      | `false`                                | `OLI_HUGGINGFACE_REMOTE`      |
 

@@ -45,7 +45,7 @@ class PermissionScreen(ModalScreen[str]):
     def compose(self) -> ComposeResult:
         with Container(id="permission-container"):
             yield Label("Permission Required", id="permission-title")
-            yield Label(self.description, id="permission-desc")
+            yield Label(self.description, id="permission-desc", markup=False)
             with Horizontal(id="permission-buttons"):
                 yield Button("Allow once", id="allow-once", variant="primary")
                 yield Button("Allow for session", id="allow-session", variant="primary")
