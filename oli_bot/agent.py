@@ -284,24 +284,33 @@ class Agent:
             # the instant they observe a ``Done`` event, which would race
             # with a length check made after control returns to us.
             base_len = len(messages)
+            synced = 0
+
+            def _flush_messages() -> None:
+                # Sync incrementally so mid-turn checkpoints capture the full
+                # assistant tool_call / tool result history even if the process
+                # is killed before Done (which is when activity is attached).
+                nonlocal synced
+                synced = self._sync_back(messages, working_messages, base_len, synced)
 
             tracker = ContextTokenTracker(working_messages, self.backend.model)
             yield _token_count_event(tracker, "prompt")
 
             if self._mode == "chat":
                 async for event in self._final_stream(working_messages, tools, tracker):
+                    _flush_messages()
                     yield event
-                self._sync_back(messages, working_messages, base_len)
+                _flush_messages()
                 return
 
             async for event in self._tool_loop(
                 working_messages, tools, confirm_callback, tracker
             ):
+                # Sync tool-call turns back before yielding each event, since
+                # the consumer may checkpoint or mutate ``messages`` as soon as
+                # it sees the event.
+                _flush_messages()
                 if isinstance(event, Done):
-                    # Sync tool-call turns back before yielding Done, since
-                    # the consumer may mutate ``messages`` as soon as it sees
-                    # this event.
-                    self._sync_back(messages, working_messages, base_len)
                     yield event
                     return
                 yield event
@@ -309,8 +318,9 @@ class Agent:
             # Loop exhausted max_tool_iterations without an explicit Done.
             # Force a final text-only stream (no tools) so the user sees a
             # response instead of a silent hang.
-            self._sync_back(messages, working_messages, base_len)
+            _flush_messages()
             async for event in self._final_stream(working_messages, tools, tracker):
+                _flush_messages()
                 yield event
         finally:
             self._generating = False
@@ -348,12 +358,17 @@ class Agent:
 
     @staticmethod
     def _sync_back(
-        original: List[Message], working: List[Message], base_len: int
-    ) -> None:
+        original: List[Message],
+        working: List[Message],
+        base_len: int,
+        synced: int = 0,
+    ) -> int:
         """Append any assistant/tool turns produced during the run back
         onto the caller's list, without persisting our ephemeral system
         header. ``base_len`` must be the length of ``original`` captured
         before any events were yielded to the caller (see ``process``).
+        ``synced`` is the count already copied; returns the new count so
+        incremental flushes never duplicate messages.
         """
         offset = (
             1
@@ -364,8 +379,11 @@ class Agent:
             )
             else 0
         )
-        for msg in working[base_len + offset :]:
-            original.append(msg)
+        start = base_len + offset + synced
+        if start >= len(working):
+            return synced
+        original.extend(working[start:])
+        return synced + (len(working) - start)
 
     async def _tool_loop(
         self,
@@ -601,11 +619,14 @@ class Agent:
                 activity.finish_tool_call(
                     tc.id, result, time.perf_counter() - call_started
                 )
-                yield ToolCallResult(name=tc.name, result=result)
+                # Append before yielding so checkpoints see the complete
+                # assistant tool_call / tool result pair even if the turn is
+                # killed right after the result arrives.
                 messages.append(
                     Message(role="tool", content=result, tool_call_id=tc.id)
                 )
                 tracker.add_message(messages[-1])
+                yield ToolCallResult(name=tc.name, result=result)
                 yield _token_count_event(tracker, "tool_result")
                 # Buffer image attachments until after all tool results land so
                 # the assistant->tool block stays contiguous for sanitize_tool_history.

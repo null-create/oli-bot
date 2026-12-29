@@ -34,6 +34,7 @@ A lightweight, terminal-based AI agent harness for local-first, vendor-agnostic 
 - **OpenAI-compatible API server** — run the same `service/` agent harness used by the TUI behind `/v1/models` and `/v1/chat/completions` (streaming + non-streaming) so any workflow that speaks the OpenAI wire protocol (the `openai` Python SDK, curl, or plain REST) can drive the agent. Runtime construction, turns, persistence, and dispatch are shared rather than duplicated.
 - **Voice mode (optional, experimental)** — `/voice` toggles a hands-free mic → STT → LLM → TTS loop (faster-whisper, Piper TTS, WebRTC VAD) for the TUI. Fully local; requires the `voice` extras and a downloaded Piper model.
 - **Compact tool activity** — tool calls in the TUI are grouped into a collapsible counter (`(N tool calls)`) that grows during a response; expand it to inspect each call's status and timing.
+- **Crash-safe session activity** — tool calls, tool results, and model thinking are checkpointed incrementally into the session file with atomic writes, so shutting down mid-turn keeps the activity captured so far instead of losing it; an explicit interrupt still rolls the partial turn back. Reopening a session restores the thinking alongside tool traffic.
 - **Live context counter** — the TUI status bar shows a tiktoken-backed context-size snapshot (`ctx N tok`) that updates on submit, after thinking blocks, after each tool result, and at the end of every turn, so you can see how close the conversation is to the model's window before the next request.
 - **Multi-backend support** — Ollama, OpenAI, HuggingFace (remote or local), and Transformers (local GPU/CPU). Switch at runtime. Backend retries/timeout settings are honored uniformly, and empty model responses are retried once before producing an actionable error instead of a misleading "backend unavailable" message.
 - **MCP integration** — add stdio or HTTP MCP servers at runtime for custom tools. HTTP servers can authenticate with a static API token or OAuth 2.1 (set `OLI_USE_OAUTH=true`, or toggle it under `/config`).
@@ -109,6 +110,8 @@ See [docs/PROFILES.md](docs/PROFILES.md) for the full manifest schema, permissio
 | `--use-pool`           | Enable agent pooling (root agent can dispatch tasks to sub-agents in [agents.yaml](agents.yaml))                                                   |
 | `--verify-offline`     | Check configured outbound web/MCP calls after startup                                                                                              |
 
+Startup prints `starting server...` while the private `oli-server` process
+boots, then opens the home TUI with the current configs once it is healthy.
 Running with no session flags always starts a new session. On exit, the app
 prints a hint (`Resume this session with: -s <uuid> or --resume-last`) so you
 can pick up where you left off.

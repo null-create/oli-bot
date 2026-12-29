@@ -7,6 +7,7 @@ import json
 import os
 import socket
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -15,7 +16,7 @@ import pytest
 from oli_bot.server import PrivateServer, ServerStartupError
 from oli_bot.settings import SettingsManager
 
-from .conftest import WireMockServer, cc
+from .conftest import WireMockServer, cc, tool_delta
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -241,3 +242,82 @@ async def test_private_server_runs_turn_and_leaves_no_orphans(tmp_path):
     assert not server.running
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         assert sock.connect_ex(("127.0.0.1", server.port)) != 0
+
+
+@pytest.mark.process
+@pytest.mark.asyncio
+async def test_mid_turn_shutdown_preserves_tool_history_and_thinking(tmp_path):
+    """Shutting down while a tool round is in flight must keep the tool-call
+    history and model thinking in the session file, not wipe the partial turn."""
+    home = tmp_path / "home"
+    workspace = tmp_path / "workspace"
+    home.mkdir()
+    workspace.mkdir()
+    mock = WireMockServer(route_prefix="/v1")
+    round2_started = threading.Event()
+    hold_round2 = threading.Event()
+    mock.script(
+        (
+            "stream",
+            [
+                cc(delta={"reasoning_content": "thinking before glob "}),
+                cc(delta={"reasoning_content": "list python files"}),
+                cc(
+                    delta={
+                        "tool_calls": [
+                            tool_delta(
+                                0,
+                                tc_id="call_1",
+                                name="builtin__glob",
+                                args='{"pattern": "*.py"}',
+                            )
+                        ]
+                    }
+                ),
+                cc(finish="tool_calls"),
+            ],
+        ),
+        (
+            "stream",
+            [cc(content="partial answer"), ("signal", round2_started), hold_round2],
+            False,
+        ),
+    )
+    server = PrivateServer(
+        model="flag-model",
+        url=f"{mock.base_url}/v1",
+        profile="default",
+        offline=False,
+        cwd=workspace,
+        env=_isolated_env(home),
+        log_path=tmp_path / "private-server.log",
+    )
+    session_id = None
+    try:
+        async with server:
+            async with server.client() as client:
+                session_id = (await client.create_session())["id"]
+                turn_id = await client.send("list files", session_id=session_id)
+                async for event in client.events():
+                    if event.turn_id == turn_id and event.type == "text_chunk":
+                        break
+                assert await asyncio.to_thread(round2_started.wait, 10)
+                # Kill the server while the second model round is still open.
+                await server.stop()
+    finally:
+        hold_round2.set()
+        await server.stop()
+        mock.stop()
+
+    assert session_id is not None
+    matches = list((home / ".config" / "oli" / "sessions").rglob(f"{session_id}.json"))
+    assert len(matches) == 1, f"session file missing for {session_id}"
+    data = json.loads(matches[0].read_text(encoding="utf-8"))
+    messages = [m for m in data["messages"] if m["role"] != "system"]
+    assert [m["role"] for m in messages[:3]] == ["user", "assistant", "tool"]
+    assert messages[1]["tool_calls"][0]["function"]["name"] == "builtin__glob"
+    assert messages[2]["tool_call_id"] == "call_1"
+    activity = next((m["activity"] for m in messages if m.get("activity")), None)
+    assert activity is not None
+    assert "list python files" in activity["thinking"]
+    assert activity["tool_calls"][0]["name"] == "builtin__glob"

@@ -163,3 +163,30 @@ def test_message_roundtrip_drops_image_attachments(tmp_path):
     non_system = [m for m in loaded if m.role != "system"]
     assert non_system[0].content == "look"
     assert non_system[0].images is None
+
+
+def test_save_is_atomic_when_replace_fails(tmp_path, monkeypatch):
+    """A kill or error during a checkpoint save must leave the previous
+    complete session file intact and no stray temp files behind."""
+    import oli_bot.sessions as sessions
+
+    store = ConversationStore(sessions_dir=tmp_path)
+    sid = store.create_session("srv", "m", "p", "")
+    path = tmp_path / "srv" / f"{sid}.json"
+    store.save_session("srv", sid, [Message(role="user", content="first")], "m", "p")
+    original = path.read_text(encoding="utf-8")
+
+    real_replace = sessions.os.replace
+
+    def fail_replace(src, dst):
+        raise OSError("simulated kill before replace")
+
+    monkeypatch.setattr(sessions.os, "replace", fail_replace)
+    with pytest.raises(OSError, match="simulated kill"):
+        store.save_session(
+            "srv", sid, [Message(role="user", content="second")], "m", "p"
+        )
+    monkeypatch.setattr(sessions.os, "replace", real_replace)
+
+    assert path.read_text(encoding="utf-8") == original
+    assert list((tmp_path / "srv").glob("*.tmp")) == []

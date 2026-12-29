@@ -32,7 +32,7 @@ from .logger import setup_logging
 from .models import Message
 from .remote import session_id_from_state
 from .screens import PermissionScreen, QuestionScreen
-from .server import PrivateServer
+from .server import PrivateServer, ServerError
 from .service.commands import COMMANDS
 from .settings import SettingsManager
 from .stream import SubAgentFrameReducer, TurnStream, at_bottom, scroll_if_needed
@@ -61,6 +61,7 @@ class OliBot(ChatRender):
         dry_run: bool = False,
         use_pool: bool = False,
         offline: bool | None = None,
+        server: PrivateServer | None = None,
     ) -> None:
         super().__init__()
         self.settings_manager = SettingsManager()
@@ -86,7 +87,7 @@ class OliBot(ChatRender):
         self.current_session_id = ""
         self.model_size = "large"
 
-        self.server: PrivateServer | None = None
+        self.server: PrivateServer | None = server
         self.client: OliClient | None = None
         self._startup = {
             "model": model,
@@ -223,7 +224,8 @@ class OliBot(ChatRender):
                 offline=options["offline"],
                 use_pool=options["use_pool"],
             )
-        await self.server.start()
+        if not self.server.running:
+            await self.server.start()
         self.client = self.server.client(session_id=self.current_session_id or None)
 
     async def _finish_client_start(self) -> None:
@@ -1040,18 +1042,40 @@ def main() -> None:
         offline = True
     if args.no_offline:
         offline = False
-    app = OliBot(
+    print("starting server...", flush=True)
+    server = PrivateServer(
         model=args.model,
-        base_url=args.url,
+        url=args.url,
         profile=profile,
-        resume_last=args.resume_last,
-        load_session=args.load_session,
         dry_run=args.dry_run,
-        use_pool=args.use_pool,
         offline=offline,
+        use_pool=args.use_pool,
     )
-    app._verify_offline_on_mount = args.verify_offline
-    app.run()
+
+    async def _launch() -> OliBot:
+        try:
+            await server.start()
+        except ServerError as exc:
+            raise SystemExit(f"Failed to start server: {exc}") from exc
+        app = OliBot(
+            model=args.model,
+            base_url=args.url,
+            profile=profile,
+            resume_last=args.resume_last,
+            load_session=args.load_session,
+            dry_run=args.dry_run,
+            use_pool=args.use_pool,
+            offline=offline,
+            server=server,
+        )
+        app._verify_offline_on_mount = args.verify_offline
+        try:
+            await app.run_async()
+        finally:
+            await server.stop()
+        return app
+
+    app = asyncio.run(_launch())
     print(f"\n{LOGO}\n")
     print(f"Resume this session with: -s {app.current_session_id} or --resume-last")
 

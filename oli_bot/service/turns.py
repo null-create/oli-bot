@@ -5,12 +5,26 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+import time
 from datetime import datetime, timezone
 from typing import Any, AsyncIterator, Callable, List, Optional
 
-from ..activity import attach_turn_activity
+from ..activity import TurnActivity, attach_turn_activity
 from ..agent import Agent, sanitize_tool_history
-from ..models import AssistantResponse, Done, Message, StreamChunk, UsageEvent
+from ..models import (
+    AssistantResponse,
+    Done,
+    Message,
+    StreamChunk,
+    SubAgentCompleted,
+    SubAgentEvent,
+    SubAgentProgress,
+    SubAgentStarted,
+    ThinkingChunk,
+    ToolCallExecuting,
+    ToolCallResult,
+    UsageEvent,
+)
 from ..sessions import ConversationStore, _message_from_dict
 from .dispatch import (
     get_active_confirm,
@@ -26,6 +40,11 @@ from .dispatch import (
 logger = logging.getLogger(__name__)
 
 DEFAULT_SESSION_SERVER = "default"
+
+# Checkpoint cadence for in-flight thinking/answer streaming. Structural
+# boundaries (tool calls, tool results, sub-agent events) always checkpoint.
+CHECKPOINT_INTERVAL = 0.5
+CHECKPOINT_THINKING_CHARS = 500
 
 
 def utc_timestamp() -> str:
@@ -178,6 +197,8 @@ class TurnRunner:
         interrupt_check: Optional[Callable[[], bool]] = None,
         usage_provider: Optional[Callable[[], tuple[int, bool]]] = None,
         on_usage: Optional[Callable[[tuple[int, bool]], Any]] = None,
+        cancel_preserves_partial: bool = False,
+        user_interrupt_check: Optional[Callable[[], bool]] = None,
     ) -> None:
         self.agent = agent
         self.mcp_manager = mcp_manager or getattr(agent, "mcp_manager", None)
@@ -201,9 +222,17 @@ class TurnRunner:
         self.interrupt_check = interrupt_check
         self.usage_provider = usage_provider
         self.on_usage = on_usage
+        self.cancel_preserves_partial = cancel_preserves_partial
+        self.user_interrupt_check = user_interrupt_check
         self.partial_text = ""
         self.assistant_timestamp: str | None = None
         self.completed = False
+        self._activity = TurnActivity()
+        self._activity_message: Message | None = None
+        self._finalized = False
+        self._checkpoint_written = False
+        self._last_checkpoint = time.monotonic()
+        self._checkpoint_thinking_chars = 0
 
     async def _drain_todos(self) -> None:
         pending = getattr(self.mcp_manager, "pending_todos", None)
@@ -226,6 +255,68 @@ class TurnRunner:
         if warnings:
             await _call_callback(self.on_warnings, warnings)
 
+    def _observe_activity(self, event: Any) -> bool:
+        """Fold an agent event into the live activity; return True to checkpoint."""
+        if isinstance(event, ThinkingChunk):
+            self._activity.add_thinking(event.text)
+            return False
+        if isinstance(event, StreamChunk):
+            self._activity.close_thinking_segment()
+            return False
+        if isinstance(event, ToolCallExecuting):
+            self._activity.close_thinking_segment()
+            # Agent already records its own authoritative activity; avoid
+            # duplicating an in-flight call when both observers see it.
+            recent = self._activity.tool_calls[-1:] or []
+            if not (
+                recent
+                and recent[0].name == event.name
+                and recent[0].parameters == (event.parameters or {})
+                and recent[0].result is None
+            ):
+                self._activity.start_tool_call(
+                    f"call-{len(self._activity.tool_calls)}",
+                    event.name,
+                    event.parameters,
+                )
+            return True
+        if isinstance(event, ToolCallResult):
+            self._activity.finish_tool_call("", event.result, 0.0)
+            return True
+        if isinstance(
+            event,
+            (SubAgentStarted, SubAgentEvent, SubAgentProgress, SubAgentCompleted),
+        ):
+            self._activity.observe(event)
+            return True
+        return False
+
+    def _clear_live_activity(self) -> None:
+        if self._activity_message is not None:
+            self._activity_message.activity = None
+            self._activity_message = None
+
+    def _attach_live_activity(self, turn_start: int) -> None:
+        """Pin the in-flight activity onto a message of the current turn."""
+        if self._activity_message is not None and any(
+            m is self._activity_message for m in self.messages[turn_start:]
+        ):
+            target = self._activity_message
+        else:
+            target = None
+            for message in reversed(self.messages[turn_start:]):
+                if message.role in ("assistant", "tool"):
+                    target = message
+                    break
+            if target is None and turn_start < len(self.messages):
+                target = self.messages[turn_start]
+        if target is None:
+            return
+        if self._activity_message is not None and self._activity_message is not target:
+            self._activity_message.activity = None
+        target.activity = self._activity.to_dict()
+        self._activity_message = target
+
     def _finish_done(self, event: Done, turn_start: int) -> None:
         timestamp_new_messages(self.messages, turn_start, self.assistant_timestamp)
         if event.full_text:
@@ -243,7 +334,9 @@ class TurnRunner:
                         timestamp=self.assistant_timestamp or utc_timestamp(),
                     )
                 )
+        self._clear_live_activity()
         attach_turn_activity(self.messages, turn_start, event.activity)
+        self._finalized = True
         self.completed = True
 
     def _prune(self) -> None:
@@ -251,13 +344,18 @@ class TurnRunner:
         if pruned is not self.messages:
             self.messages[:] = pruned
 
-    async def _persist(self) -> None:
+    async def _persist(
+        self, *, checkpoint: bool = False, turn_start: int | None = None
+    ) -> None:
         if not self.persist or self.store is None or not self.session_id:
             return
-        if self.todos_provider is not None:
+        if not checkpoint and self.todos_provider is not None:
             self.todos = list(self.todos_provider())
-        if self.usage_provider is not None:
+        if not checkpoint and self.usage_provider is not None:
             self.total_tokens, self.tokens_estimated = self.usage_provider()
+        if checkpoint and turn_start is not None and not self._finalized:
+            timestamp_new_messages(self.messages, turn_start, self.assistant_timestamp)
+            self._attach_live_activity(turn_start)
         try:
             saved = save_conversation(
                 self.store,
@@ -276,13 +374,38 @@ class TurnRunner:
             if new_id != self.session_id:
                 self.session_id = new_id
                 await _call_callback(self.on_session_created, new_id)
+            if checkpoint:
+                self._checkpoint_written = True
+                self._last_checkpoint = time.monotonic()
+                self._checkpoint_thinking_chars = len(self._activity.thinking)
+                logger.debug(
+                    "Turn checkpoint session=%s messages=%d thinking_chars=%d tool_calls=%d",
+                    self.session_id,
+                    len(self.messages),
+                    len(self._activity.thinking),
+                    len(self._activity.tool_calls),
+                )
         except Exception as exc:
             logger.warning("Failed to persist session %s: %s", self.session_id, exc)
         finally:
-            if self.on_usage is not None:
+            if not checkpoint and self.on_usage is not None:
                 await _call_callback(
                     self.on_usage, (self.total_tokens, self.tokens_estimated)
                 )
+
+    async def _checkpoint(self, turn_start: int) -> None:
+        """Atomically persist the partial turn so a mid-turn exit keeps its logs."""
+        await self._persist(checkpoint=True, turn_start=turn_start)
+
+    def _user_interrupt_requested(self) -> bool:
+        return bool(self.user_interrupt_check and self.user_interrupt_check())
+
+    def _preserve_partial_on_cancel(self) -> bool:
+        return (
+            self.cancel_preserves_partial
+            and self._checkpoint_written
+            and not self._user_interrupt_requested()
+        )
 
     def _rollback(self) -> None:
         if self.user_index is not None:
@@ -333,6 +456,7 @@ class TurnRunner:
                         if self.interrupt_check is not None and self.interrupt_check():
                             interrupt_requested = True
                             break
+                        urgent = self._observe_activity(event)
                         if isinstance(event, UsageEvent):
                             self.total_tokens += event.usage.total_tokens
                             self.tokens_estimated = (
@@ -349,6 +473,18 @@ class TurnRunner:
                             self._finish_done(event, turn_start)
                         yield event
                         await self._drain_todos()
+                        now = time.monotonic()
+                        thinking_chars = len(self._activity.thinking)
+                        if (
+                            urgent
+                            or thinking_chars - self._checkpoint_thinking_chars
+                            >= CHECKPOINT_THINKING_CHARS
+                            or (
+                                (self.partial_text or thinking_chars)
+                                and now - self._last_checkpoint >= CHECKPOINT_INTERVAL
+                            )
+                        ):
+                            await self._checkpoint(turn_start)
                 finally:
                     if agen is not None:
                         try:
@@ -357,7 +493,9 @@ class TurnRunner:
                             logger.debug("Async generator close after interrupt failed")
         except asyncio.CancelledError:
             cancelled = True
-            self._rollback()
+            if not self._preserve_partial_on_cancel():
+                self._rollback()
+                self._clear_live_activity()
             raise
         finally:
             if session_token is not None:
@@ -370,9 +508,17 @@ class TurnRunner:
                 interrupted = cancelled or interrupt_requested
                 if self.interrupt_check is not None and self.interrupt_check():
                     interrupted = True
-                if interrupted and not cancelled:
-                    self._rollback()
-                if not interrupted:
+                if cancelled and self._preserve_partial_on_cancel():
+                    # Shutdown or disconnect: keep the checkpointed partial turn
+                    # and flush any activity accumulated after the last save.
+                    await asyncio.shield(self._checkpoint(turn_start))
+                elif interrupted:
+                    if not cancelled:
+                        self._rollback()
+                    self._clear_live_activity()
+                    # Erase partial checkpoints from disk on an explicit interrupt.
+                    await asyncio.shield(self._persist())
+                else:
                     if self.completed:
                         self._prune()
                     if self.completed or self.persist_on_error:
@@ -380,7 +526,8 @@ class TurnRunner:
             except asyncio.CancelledError:
                 # Cancellation can arrive after the last event while session
                 # creation/persistence callbacks are still running.
-                self._rollback()
+                if not self._preserve_partial_on_cancel():
+                    self._rollback()
                 raise
 
     async def run(
