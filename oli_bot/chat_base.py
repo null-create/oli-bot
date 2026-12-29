@@ -81,12 +81,31 @@ def _escape_markup(text: object) -> str:
     return str(text).replace("\\", "\\\\").replace("[", "\\[")
 
 
+def _activity_thinking(messages: list[Message]) -> dict[int, list[str]]:
+    """Map each user turn index to the thinking recorded in its activity blob."""
+    thinking: dict[int, list[str]] = {}
+    for index, msg in enumerate(messages):
+        activity = msg.activity
+        if not isinstance(activity, dict):
+            continue
+        text = activity.get("thinking")
+        if not isinstance(text, str) or not text.strip():
+            continue
+        turn_start = index
+        while turn_start > 0 and messages[turn_start].role != "user":
+            turn_start -= 1
+        if messages[turn_start].role == "user":
+            thinking.setdefault(turn_start, []).append(text.strip())
+    return thinking
+
+
 def _history_entries(
     messages: list[Message],
 ) -> list[tuple[str, str, RenderableType, str | None]]:
     """Collapse persisted messages into safe scrollback entries."""
     entries: list[tuple[str, str, RenderableType, str | None]] = []
     pending: list[dict] = []
+    thinking_by_turn = _activity_thinking(messages)
 
     def flush() -> None:
         for item in pending:
@@ -100,7 +119,7 @@ def _history_entries(
             entries.append(("Tool Call", plain, body, item["ts"]))
         pending.clear()
 
-    for msg in messages:
+    for index, msg in enumerate(messages):
         if msg.role == "system":
             continue
         if msg.role == "tool":
@@ -137,6 +156,10 @@ def _history_entries(
         if msg.role == "user":
             content = str(msg.content or "")
             entries.append(("You", content, Markdown(content), msg.timestamp))
+            for thought in thinking_by_turn.get(index, []):
+                entries.append(
+                    ("Thinking", thought, RichText(thought, style="dim"), msg.timestamp)
+                )
         elif msg.role == "assistant":
             content = str(msg.content or "")
             if content.strip():
@@ -167,6 +190,7 @@ class ChatRender(ClientCommands):
         "System": "yellow",
         "Tool Call": "magenta",
         "Tool Result": "cyan",
+        "Thinking": "magenta",
     }
     ROLE_ICONS = {
         "You": "❯",
@@ -174,6 +198,7 @@ class ChatRender(ClientCommands):
         "System": "▪",
         "Tool Call": "◆",
         "Tool Result": "↩",
+        "Thinking": "◉",
     }
 
     def compose(self) -> ComposeResult:

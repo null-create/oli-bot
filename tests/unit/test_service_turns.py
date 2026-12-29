@@ -13,7 +13,16 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from oli_bot.config import AppConfig
-from oli_bot.models import Done, Message, StreamChunk, Usage, UsageEvent
+from oli_bot.models import (
+    Done,
+    Message,
+    StreamChunk,
+    ThinkingChunk,
+    ToolCallExecuting,
+    ToolCallResult,
+    Usage,
+    UsageEvent,
+)
 from oli_bot.models import HostConfig
 from oli_bot.service.dispatch import (
     get_active_question,
@@ -392,6 +401,180 @@ async def test_question_context_is_inherited_by_child_tasks_and_reset():
         events.append(event)
     assert events
     assert get_active_question() is None
+
+
+class _ToolTurnAgent:
+    """A turn with thinking + a tool call that stalls before finishing."""
+
+    mode = "agent"
+    profile_name = "default"
+    system_prompt = "sys"
+    thought = "reasoning about the next step " * 25
+
+    def __init__(self, gate: asyncio.Event):
+        self.backend = SimpleNamespace(model="service-test")
+        self.mcp_manager = SimpleNamespace(pending_todos=[])
+        self.gate = gate
+
+    async def process(self, messages, tools=None, confirm_callback=None):
+        yield ThinkingChunk(self.thought)
+        messages.append(
+            Message(
+                role="assistant",
+                content="",
+                tool_calls=[
+                    {
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {
+                            "name": "builtin__glob",
+                            "arguments": '{"pattern": "*.py"}',
+                        },
+                    }
+                ],
+            )
+        )
+        yield ToolCallExecuting(name="builtin__glob", parameters={"pattern": "*.py"})
+        messages.append(Message(role="tool", content="a.py", tool_call_id="call_1"))
+        yield ToolCallResult(name="builtin__glob", result="a.py")
+        # Simulate a hard shutdown while the next model round is pending.
+        await self.gate.wait()
+        yield Done(full_text="never reached")
+
+
+async def _run_stalled_turn(
+    store, session_id, *, cancel_preserves_partial, interrupted=False
+):
+    gate = asyncio.Event()
+    agent = _ToolTurnAgent(gate)
+    messages = [Message(role="user", content="find files")]
+    interrupt_flag = {"user_interrupted": False}
+    turn = TurnRunner(
+        agent,
+        messages,
+        config=AppConfig(_env_file=None),
+        user_index=0,
+        user_text="find files",
+        store=store,
+        server_name="server-a",
+        session_id=session_id,
+        persist=True,
+        cancel_preserves_partial=cancel_preserves_partial,
+        user_interrupt_check=lambda: interrupt_flag["user_interrupted"],
+    )
+    task = asyncio.create_task(
+        turn.run(lambda _description: "once", lambda _event: None)
+    )
+    # Wait for the checkpoint written on ToolCallResult.
+    deadline = asyncio.get_running_loop().time() + 5
+    while asyncio.get_running_loop().time() < deadline:
+        data = store.load_session("server-a", session_id)
+        if data and any(m.get("tool_call_id") == "call_1" for m in data["messages"]):
+            break
+        await asyncio.sleep(0.01)
+    else:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        pytest.fail("no mid-turn checkpoint was written")
+
+    if interrupted:
+        interrupt_flag["user_interrupted"] = True
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    return messages, store.load_session("server-a", session_id)
+
+
+@pytest.mark.asyncio
+async def test_mid_turn_checkpoint_keeps_tool_history_and_thinking_on_shutdown(
+    tmp_path,
+):
+    store = ConversationStore(sessions_dir=str(tmp_path))
+    session_id = store.create_session("server-a", "service-test", "default", "")
+
+    messages, saved = await _run_stalled_turn(
+        store, session_id, cancel_preserves_partial=True
+    )
+
+    assert [m["role"] for m in saved["messages"]] == ["user", "assistant", "tool"]
+    assert saved["messages"][2]["tool_call_id"] == "call_1"
+    activity = next(
+        (m.get("activity") for m in saved["messages"] if m.get("activity")), None
+    )
+    assert activity is not None
+    assert activity["thinking"] == _ToolTurnAgent.thought.strip()
+    assert activity["tool_calls"][0]["name"] == "builtin__glob"
+    assert activity["tool_calls"][0]["result"] == "a.py"
+    assert len(messages) == 3  # not rolled back on shutdown/disconnect
+
+
+@pytest.mark.asyncio
+async def test_done_activity_is_authoritative_over_live_checkpoint(tmp_path):
+    store = ConversationStore(sessions_dir=str(tmp_path))
+    session_id = store.create_session("server-a", "service-test", "default", "")
+    gate = asyncio.Event()
+    agent = _ToolTurnAgent(gate)
+    messages = [
+        Message(role="user", content="find files"),
+        Message(
+            role="assistant",
+            content="",
+            tool_calls=[
+                {
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {
+                        "name": "builtin__glob",
+                        "arguments": '{"pattern": "*.py"}',
+                    },
+                }
+            ],
+        ),
+        Message(role="tool", content="a.py", tool_call_id="call_1"),
+    ]
+    turn = TurnRunner(
+        agent,
+        messages,
+        config=AppConfig(_env_file=None),
+        user_index=0,
+        user_text="find files",
+        store=store,
+        server_name="server-a",
+        session_id=session_id,
+        persist=True,
+    )
+    authoritative = {
+        "thinking": "final thinking",
+        "elapsed": 1.5,
+        "tool_calls": [{"id": "call_1", "name": "builtin__glob", "result": "a.py"}],
+        "sub_agents": [],
+    }
+    turn._observe_activity(ThinkingChunk("live thinking"))
+    turn._observe_activity(
+        ToolCallExecuting(name="builtin__glob", parameters={"pattern": "*.py"})
+    )
+    turn._observe_activity(ToolCallResult(name="builtin__glob", result="a.py"))
+    turn._finish_done(Done(full_text="a.py", activity=authoritative), turn_start=1)
+    await turn._checkpoint(turn_start=1)
+
+    saved = store.load_session("server-a", session_id)
+    blobs = [m["activity"] for m in saved["messages"] if m.get("activity")]
+    assert blobs == [authoritative]
+
+
+@pytest.mark.asyncio
+async def test_explicit_interrupt_erases_partial_checkpoints(tmp_path):
+    store = ConversationStore(sessions_dir=str(tmp_path))
+    session_id = store.create_session("server-a", "service-test", "default", "")
+
+    messages, saved = await _run_stalled_turn(
+        store, session_id, cancel_preserves_partial=True, interrupted=True
+    )
+
+    assert messages == []
+    assert [m["role"] for m in saved["messages"]] == []
+    assert all("activity" not in m for m in saved["messages"])
 
 
 def test_service_and_api_imports_do_not_load_tui_libraries():

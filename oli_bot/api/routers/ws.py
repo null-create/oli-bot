@@ -43,6 +43,7 @@ async def _run_turn(
     server_name: str = "default",
     *,
     question_callback: Callable[[List[dict]], Any] | None = None,
+    turn_state: dict | None = None,
 ) -> tuple[str, int, bool]:
     """Execute one turn and return session ID, total tokens, and estimate flag."""
     config = getattr(agent, "config", None)
@@ -68,6 +69,12 @@ async def _run_turn(
         on_todo_frame=lambda data: send({"type": "todo", "data": data}),
         on_session_created=lambda new_id: send(
             _session_created_frame(store, new_id, server_name)
+        ),
+        # A shutdown or socket disconnect cancels the turn without the user
+        # asking to roll it back: keep the checkpointed tool/thinking history.
+        cancel_preserves_partial=True,
+        user_interrupt_check=lambda: bool(
+            turn_state and turn_state.get("user_interrupted")
         ),
     )
     done_frame: dict | None = None
@@ -181,6 +188,7 @@ async def websocket_chat(websocket: WebSocket) -> None:
     connection_total_tokens = 0
     connection_tokens_estimated = False
     turn_task: Optional[asyncio.Task] = None
+    turn_state: dict = {"user_interrupted": False}
 
     def _server_name() -> str:
         # Server switching is process-wide and may happen after this socket
@@ -278,6 +286,7 @@ async def websocket_chat(websocket: WebSocket) -> None:
                 send,
                 _server_name(),
                 question_callback=question_callback,
+                turn_state=turn_state,
             )
 
     async def _turn_wrapper(data: dict) -> None:
@@ -383,6 +392,7 @@ async def websocket_chat(websocket: WebSocket) -> None:
                 broker.cancel_all("deny")
                 question_broker.cancel_all()
                 assert turn_task is not None
+                turn_state["user_interrupted"] = True
                 turn_task.cancel()
                 await asyncio.gather(turn_task, return_exceptions=True)
                 prior_tokens = 0
@@ -539,6 +549,7 @@ async def websocket_chat(websocket: WebSocket) -> None:
                     }
                 )
                 continue
+            turn_state["user_interrupted"] = False
             turn_task = asyncio.create_task(_turn_wrapper(data))
     except WebSocketDisconnect:
         logger.debug("WebSocket client disconnected from /v1/chat")

@@ -3,6 +3,7 @@
 import os
 import json
 import logging
+import tempfile
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -324,6 +325,37 @@ def _message_from_dict(d: dict) -> Message:
     )
 
 
+def _atomic_write_text(path: Path, text: str) -> None:
+    """Write UTF-8 text atomically so a mid-write kill cannot corrupt a session.
+
+    ``ConversationStore.save_session`` treats a truncated JSON file as corrupt
+    and creates a fresh empty session, which would discard the tool-call and
+    thinking history captured so far. A same-directory temp file plus
+    ``os.replace`` keeps the last complete snapshot intact at all times.
+    """
+    try:
+        mode = path.stat().st_mode & 0o777
+    except FileNotFoundError:
+        mode = None
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent)
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if mode is not None:
+            os.chmod(tmp_name, mode)
+        os.replace(tmp_name, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            logger.debug("Failed to clean up temp file %s", tmp_name, exc_info=True)
+        raise
+
+
 def _session_write_error(path: Path, error: PermissionError) -> RuntimeError:
     return RuntimeError(
         f"Cannot write session {path}: {error}\n"
@@ -374,8 +406,8 @@ class ConversationStore:
         server_dir = self._server_dir(server)
         try:
             server_dir.mkdir(parents=True, exist_ok=True)
-            self._session_path(server, session_id).write_text(
-                json.dumps(data, indent=2), encoding="utf-8"
+            _atomic_write_text(
+                self._session_path(server, session_id), json.dumps(data, indent=2)
             )
         except PermissionError as e:
             raise _session_write_error(server_dir, e) from e
@@ -443,7 +475,7 @@ class ConversationStore:
         if todos is not None:
             data["todos"] = list(todos)
         try:
-            path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+            _atomic_write_text(path, json.dumps(data, indent=2))
         except PermissionError as e:
             raise _session_write_error(path, e) from e
         if created_new:
@@ -498,7 +530,7 @@ class ConversationStore:
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
             data["name"] = name
-            path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+            _atomic_write_text(path, json.dumps(data, indent=2))
             return True
         except (json.JSONDecodeError, OSError) as e:
             logger.warning("Failed to rename session %s: %s", session_id, e)

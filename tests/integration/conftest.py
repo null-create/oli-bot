@@ -14,6 +14,7 @@ host configuration leaks in from the environment.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import socket
@@ -204,6 +205,14 @@ class WireMockServer:
 
             async def gen():
                 for ev in events:
+                    if isinstance(ev, threading.Event):
+                        # Let a test pause the wire mid-stream to simulate a
+                        # shutdown during an in-flight turn.
+                        await asyncio.to_thread(ev.wait, 10)
+                        continue
+                    if isinstance(ev, tuple) and ev and ev[0] == "signal":
+                        ev[1].set()
+                        continue
                     if isinstance(ev, dict):
                         yield f"data: {json.dumps(ev)}\n\n"
                     else:

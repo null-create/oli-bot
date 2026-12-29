@@ -65,9 +65,16 @@ def setup_logging(
     ):
         logging.getLogger(noisy).setLevel(logging.WARNING)
 
+    # Repeat calls (import + server main, or tests) must not duplicate records.
+    for existing in list(root_logger.handlers):
+        if getattr(existing, "_oli_ndjson_handler", False):
+            root_logger.removeHandler(existing)
+            existing.close()
+
     file_handler = RotatingFileHandler(
         str(path), maxBytes=max_bytes, backupCount=backup_count, encoding="utf-8"
     )
     file_handler.setLevel(logging.DEBUG)
     file_handler.setFormatter(NDJSONFormatter())
+    file_handler._oli_ndjson_handler = True  # type: ignore[attr-defined]
     root_logger.addHandler(file_handler)

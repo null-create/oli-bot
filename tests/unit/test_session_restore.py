@@ -146,6 +146,39 @@ def test_system_and_empty_assistant_turns_are_skipped():
     assert [e[0] for e in _history_entries(messages)] == ["You", "Assistant"]
 
 
+def test_stored_thinking_is_restored_as_plain_text():
+    messages = [
+        Message(role="user", content="check this"),
+        Message(
+            role="assistant",
+            content="",
+            tool_calls=[{"id": "c1", "function": {"name": "builtin__glob"}}],
+        ),
+        Message(
+            role="tool",
+            content="a.py",
+            tool_call_id="c1",
+            activity={
+                "thinking": "consider [/red] and [bold] markup safely",
+                "elapsed": 1.0,
+                "tool_calls": [],
+                "sub_agents": [],
+            },
+        ),
+        Message(role="assistant", content="found a.py"),
+    ]
+    entries = _history_entries(messages)
+    assert [e[0] for e in entries] == [
+        "You",
+        "Thinking",
+        "Tool Result",
+        "Assistant",
+    ]
+    assert entries[1][1] == "consider [/red] and [bold] markup safely"
+    rendered = _render(entries[1][2])
+    assert "consider [/red] and [bold] markup safely" in rendered
+
+
 class _RestoreHost(App):
     """Minimal host binding OliBot's scrollback helpers to a chat log."""
 
