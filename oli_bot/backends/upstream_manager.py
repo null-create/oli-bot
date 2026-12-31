@@ -21,6 +21,7 @@ class UpstreamManager:
     def __init__(self, config_path: str | None = CONFIG_FILE):
         self.config_path = config_path
         self.servers: List[HostConfig] = []
+        self._hosts_loaded = False
         if self.config_path is not None:
             Path(self.config_path).parent.mkdir(parents=True, exist_ok=True)
             self._load()
@@ -189,7 +190,7 @@ class UpstreamManager:
             return False, str(e)
 
     def seed_default(self, url: str) -> None:
-        if self.servers:
+        if self.servers or self._hosts_loaded:
             return
         hostname = urlparse(url).hostname or "default"
         self.servers.append(HostConfig(name=hostname, url=url, active=True))
@@ -203,6 +204,7 @@ class UpstreamManager:
             return
         try:
             data = json.loads(path.read_text())
+            self._hosts_loaded = True
             for entry in data.get("hosts", []):
                 cfg = HostConfig(
                     **{

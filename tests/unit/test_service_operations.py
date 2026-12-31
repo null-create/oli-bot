@@ -168,9 +168,12 @@ def test_server_and_registry_operations_match_tui(tmp_path):
     operations = _operations(tmp_path)
     operations.set_default_server("two")
     assert operations.server_name == "two"
-    assert operations.current_session_id == ""
-    operations.switch_server("one")
     assert operations.current_session_id
+    first_session = operations.current_session_id
+    operations.switch_server("one")
+    assert (
+        operations.current_session_id and operations.current_session_id != first_session
+    )
     operations.set_server_model("one", "default-model")
     operations.add_model("friendly", "actual", "small")
     registry = operations.list_models()
@@ -197,6 +200,43 @@ async def test_add_server_validates_before_persisting(tmp_path):
         with pytest.raises(ValueError, match="down"):
             await operations.add_server("bad", "http://bad.test")
     assert all(server["name"] != "bad" for server in operations.list_servers())
+
+
+def test_remove_active_server_rebinds_session_and_preserves_history(tmp_path):
+    operations = _operations(tmp_path)
+    old_session = operations.new_session()["session_id"]
+    operations.messages.append(Message(role="user", content="remember me"))
+
+    servers = operations.remove_server("one")
+    assert [server["name"] for server in servers] == ["two"]
+    assert operations.server_name == "two"
+    assert operations.agent.backend.base_url == "http://two.test"
+    new_session = operations.current_session_id
+    assert new_session and new_session != old_session
+    assert operations.status()["session_id"] == new_session
+
+    store = operations._require_store()
+    saved = store.load_session("one", old_session)
+    assert [m["content"] for m in saved["messages"] if m["role"] == "user"] == [
+        "remember me"
+    ]
+    assert store.load_session("two", new_session) is not None
+    with pytest.raises(ValueError, match="not found"):
+        operations.remove_server("one")
+
+
+def test_seed_default_does_not_restore_removed_last_server(tmp_path):
+    path = tmp_path / "hosts.json"
+    manager = UpstreamManager(config_path=str(path))
+    manager.seed_default("http://one.test")
+    assert [server.name for server in manager.list_servers()] == ["one.test"]
+
+    manager.remove_server("one.test")
+    assert manager.list_servers() == []
+
+    reloaded = UpstreamManager(config_path=str(path))
+    reloaded.seed_default("http://one.test")
+    assert reloaded.list_servers() == []
 
 
 def test_session_switch_resume_purge_and_delete(tmp_path):
@@ -496,6 +536,27 @@ def test_command_routes_cover_status_toggles_models_and_servers(tmp_path):
     assert client.get("/v1/model/registry").json()["models"]["friend"] == "real"
     assert client.delete("/v1/model/registry/friend").status_code == 200
     assert client.delete("/v1/servers/two").status_code == 200
+
+
+def test_remove_active_server_route_returns_rebound_session(tmp_path):
+    app, client, operations = _api(tmp_path)
+    sid = client.post("/v1/sessions").json()["id"]
+    headers = {"X-Oli-Session-ID": sid}
+    switched = client.put("/v1/servers/two/switch", headers=headers)
+    assert switched.status_code == 200
+    sid = switched.json()["status"]["session_id"]
+    headers = {"X-Oli-Session-ID": sid}
+
+    response = client.delete("/v1/servers/two", headers=headers)
+    assert response.status_code == 200
+    body = response.json()
+    assert [server["name"] for server in body["servers"]] == ["one"]
+    new_sid = body["status"]["session_id"]
+    assert new_sid and new_sid != sid
+    assert (
+        client.get("/v1/status", params={"session_id": new_sid}).json()["session_id"]
+        == new_sid
+    )
 
 
 def test_session_bound_status_uses_requested_history(tmp_path):

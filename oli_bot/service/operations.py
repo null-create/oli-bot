@@ -473,17 +473,36 @@ class ServiceOperations:
             )
         if not ok:
             raise OperationError(f"Failed to connect to {url}: {error}")
+        will_be_first = not self.upstream_manager.list_servers()
+        if will_be_first:
+            self._save_current_session()
         first = self.upstream_manager.add_server(name, url)
         if first:
             self.agent.backend.set_base_url(url)
+            self.new_session(save_current=False)
         return self.list_servers()
 
     def remove_server(self, name: str) -> list[dict[str, Any]]:
+        target = next(
+            (
+                server
+                for server in self.upstream_manager.list_servers()
+                if server.name == name
+            ),
+            None,
+        )
+        if target is None:
+            raise OperationNotFound(f"Server '{name}' not found")
+        # Save before the active host changes so history stays in the old
+        # server's session namespace.
+        if target.active:
+            self._save_current_session()
         removed = self.upstream_manager.remove_server(name)
         if removed.active:
             active = self.upstream_manager.get_active()
             if active is not None:
                 self._activate_server(active)
+            self.new_session(save_current=False)
         return self.list_servers()
 
     def switch_server(self, name: str) -> dict[str, Any]:
@@ -514,9 +533,7 @@ class ServiceOperations:
             self.runtime.backend.model = self.agent.backend.model
 
     def set_default_server(self, name: str) -> dict[str, Any]:
-        active = self.upstream_manager.switch_server(name)
-        self._activate_server(active)
-        return {"server": dataclasses.asdict(active), "status": self.status()}
+        return self.switch_server(name)
 
     def set_server_model(self, name: str, model: str) -> list[dict[str, Any]]:
         if not model.strip():

@@ -758,10 +758,11 @@ class OliBot(ChatRender):
     def _handle_server_command(self, text: str) -> None:
         parts = text.split(maxsplit=2)
         sub = parts[1].lower() if len(parts) > 1 else ""
-        argument = parts[2] if len(parts) > 2 else ""
+        argument = parts[2].strip() if len(parts) > 2 else ""
         if sub == "add" and argument:
             name, _, url = argument.partition(" ")
-            if url:
+            url = url.strip()
+            if name and url:
                 self._start_command(self._server_add(name, url))
             else:
                 self._add_message("System", "Usage: /servers add <name> <url>")
@@ -775,6 +776,7 @@ class OliBot(ChatRender):
             self._start_command(self._server_switch(argument))
         elif argument:
             action, _, model = argument.partition(" ")
+            model = model.strip()
             if action == "use-model" and model:
                 self._start_command(self._server_set_default_model(sub, model))
             else:

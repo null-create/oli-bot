@@ -142,11 +142,10 @@ async def add_server(
     body: ServerBody,
     operations: ServiceOperations = Depends(get_operations),
 ):
-    return {
-        "servers": await _mutate(
-            request, operations, lambda: operations.add_server(body.name, body.url)
-        )
-    }
+    servers = await _mutate(
+        request, operations, lambda: operations.add_server(body.name, body.url)
+    )
+    return {"servers": servers, "status": operations.status()}
 
 
 @router.delete("/servers/{name}")
@@ -155,11 +154,8 @@ async def remove_server(
     request: Request,
     operations: ServiceOperations = Depends(get_operations),
 ):
-    return {
-        "servers": await _mutate(
-            request, operations, lambda: operations.remove_server(name)
-        )
-    }
+    servers = await _mutate(request, operations, lambda: operations.remove_server(name))
+    return {"servers": servers, "status": operations.status()}
 
 
 @router.put("/servers/{name}/switch")
