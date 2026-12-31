@@ -164,6 +164,7 @@ _ALLOWED_RUNTIME_COMMANDS: frozenset[str] = frozenset(
         "go",
         "cargo",
         "rustc",
+        "gcc",
         "deno",
         "bun",
         "perl",
