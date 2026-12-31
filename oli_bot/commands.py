@@ -496,14 +496,23 @@ class ClientCommands(App):
 
     # -------------------------------------------------------------------- servers
 
+    async def _bind_server_session(self, result: Any) -> None:
+        new_id = str((result.get("status") or {}).get("session_id") or "")
+        if new_id and new_id != self.current_session_id:
+            await self._bind_new_session({"session_id": new_id})
+        else:
+            await self._refresh_state()
+
     async def _server_add(self, name: str, url: str) -> None:
+        name, url = name.strip(), url.strip()
         if not url.startswith(("http://", "https://")):
             self._add_message(
                 "System", "[red]URL must start with http:// or https://[/red]"
             )
             return
-        self.servers = await self.client.add_server(name, url)
-        await self._refresh_state()
+        result = await self.client.add_server(name, url)
+        self.servers = result["servers"]
+        await self._bind_server_session(result)
         self._add_message(
             "System", f"Server [bold]{_esc(name)}[/bold] added ({_esc(url)})."
         )
@@ -521,13 +530,14 @@ class ClientCommands(App):
             self._start_command(self._server_switch(name))
 
     async def _server_remove(self, name: str) -> None:
-        self.servers = await self.client.remove_server(name)
-        await self._refresh_state()
+        result = await self.client.remove_server(name)
+        self.servers = result["servers"]
+        await self._bind_server_session(result)
         self._add_message("System", f"Server [bold]{_esc(name)}[/bold] removed.")
 
     async def _server_default(self, name: str) -> None:
-        await self.client.set_default_server(name)
-        await self._refresh_state()
+        result = await self.client.set_default_server(name)
+        await self._bind_server_session(result)
         self._add_message("System", f"Default server set to: [bold]{_esc(name)}[/bold]")
 
     async def _server_set_default_model(self, name: str, model: str) -> None:
@@ -542,12 +552,7 @@ class ClientCommands(App):
         if self._response_active():
             return
         result = await self.client.switch_server(name)
-        status = result.get("status") or {}
-        new_id = str(status.get("session_id") or "")
-        if new_id:
-            await self._bind_new_session({"session_id": new_id})
-        else:
-            await self._refresh_state()
+        await self._bind_server_session(result)
         url = (result.get("server") or {}).get("url", "")
         self._add_message(
             "System", f"Switched to server: [bold]{_esc(name)}[/bold] ({_esc(url)})"

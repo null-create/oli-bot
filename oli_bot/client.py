@@ -463,15 +463,13 @@ class OliClient:
         result = await self._request("GET", "/v1/servers")
         return list(result["servers"])
 
-    async def add_server(self, name: str, url: str) -> list[JsonObject]:
-        result = await self._request(
+    async def add_server(self, name: str, url: str) -> JsonObject:
+        return await self._request(
             "POST", "/v1/servers", body={"name": name, "url": url}
         )
-        return list(result["servers"])
 
-    async def remove_server(self, name: str) -> list[JsonObject]:
-        result = await self._request("DELETE", f"/v1/servers/{quote(name, safe='')}")
-        return list(result["servers"])
+    async def remove_server(self, name: str) -> JsonObject:
+        return await self._request("DELETE", f"/v1/servers/{quote(name, safe='')}")
 
     async def switch_server(self, name: str) -> JsonObject:
         return await self._request("PUT", f"/v1/servers/{quote(name, safe='')}/switch")
