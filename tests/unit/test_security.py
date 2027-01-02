@@ -624,3 +624,144 @@ def test_docker_write_escapes_are_rejected():
 def test_xargs_docker_mutating_subcommand_is_rejected():
     err = _is_command_allowed("echo alpine | xargs docker run")
     assert err is not None and "xargs cannot invoke 'docker'" in err
+
+
+def test_network_diagnostics_are_allowed():
+    allowed = [
+        "dig example.com",
+        "dig @1.1.1.1 +short example.com MX",
+        "whois example.com",
+        "host example.com",
+        "nslookup example.com",
+        "getent hosts example.com",
+        "ping -c 3 example.com",
+        "traceroute -m 5 example.com",
+        "ss -tulpn",
+        "netstat -rn",
+    ]
+    for cmd in allowed:
+        assert _is_command_allowed(cmd) is None, cmd
+
+
+def test_ip_read_only_subcommands_are_allowed():
+    allowed = [
+        "ip addr",
+        "ip addr show",
+        "ip addr show dev eth0",
+        "ip -4 -br addr",
+        "ip -j route show",
+        "ip route get 1.1.1.1",
+        "ip link",
+        "ip link show type bridge",
+        "ip neigh show",
+        "ip neighbor show",
+        "ip rule list",
+        "ip maddr show",
+        "ip mroute show",
+        "ip nexthop show",
+        "ip netns list",
+        "ip netns identify 1234",
+        "ip netns pids myns",
+        "ip -n myns addr show",
+        "ip vrf list",
+    ]
+    for cmd in allowed:
+        assert _is_command_allowed(cmd) is None, cmd
+
+
+def test_ip_mutating_subcommands_and_batch_are_rejected():
+    rejected = [
+        "ip addr add 10.0.0.1/24 dev eth0",
+        "ip addr del 10.0.0.1/24 dev eth0",
+        "ip link set eth0 down",
+        "ip route del default",
+        "ip route add default via 10.0.0.1",
+        "ip neigh flush all",
+        "ip rule add pref 100",
+        "ip netns add myns",
+        "ip netns exec myns sh",
+        "ip netns delete myns",
+        "ip vrf exec blue sh",
+        "ip foo show",
+        "ip",
+    ]
+    for cmd in rejected:
+        err = _is_command_allowed(cmd)
+        assert err is not None, cmd
+        assert "not read-only" in err or "explicit read-only object" in err, (cmd, err)
+
+    for cmd in (
+        "ip -b commands.txt",
+        "ip -batch commands.txt",
+        "ip -bcommands.txt",
+        "ip -force -b commands.txt",
+    ):
+        err = _is_command_allowed(cmd)
+        assert err is not None, cmd
+        assert "escape-hatch" in err, (cmd, err)
+
+
+def test_openssl_read_only_subcommands_are_allowed():
+    allowed = [
+        "openssl version",
+        "openssl version -a",
+        "openssl s_client -connect example.com:443 -servername example.com -showcerts",
+        "openssl x509 -in cert.pem -text -noout",
+        "openssl verify -CAfile ca.pem cert.pem",
+        "openssl ciphers -v",
+        "openssl crl -in crl.pem -noout -text",
+        "openssl asn1parse -in file.der",
+        "openssl errstr 0A000126",
+        "openssl list -digest-algorithms",
+        "openssl rand -hex 16",
+        "openssl dgst -sha256 file.txt",
+        "openssl dgst -sha256 -verify sig.pub -signature sig.bin file.txt",
+    ]
+    for cmd in allowed:
+        assert _is_command_allowed(cmd) is None, cmd
+
+
+def test_openssl_mutating_subcommands_and_write_flags_are_rejected():
+    rejected = [
+        "openssl req -new",
+        "openssl ca -batch -in csr.pem",
+        "openssl genrsa 2048",
+        "openssl genpkey -algorithm RSA",
+        "openssl enc -aes-256-cbc -in a.txt",
+        "openssl s_server -accept 443",
+        "openssl pkcs12 -export -in cert.pem",
+        "openssl",
+    ]
+    for cmd in rejected:
+        err = _is_command_allowed(cmd)
+        assert err is not None, cmd
+        assert "not read-only" in err or "explicit read-only subcommand" in err, (
+            cmd,
+            err,
+        )
+
+    # Arg-based file writes and provider/engine/config loading bypass the
+    # shell redirect/workspace checks or load arbitrary shared objects.
+    for cmd in (
+        "openssl x509 -in cert.pem -out new.pem",
+        "openssl x509 -in cert.pem -outform DER",
+        "openssl rand -out rnd.bin 16",
+        "openssl s_client -connect x:443 -sess_out sess.pem",
+        "openssl crl -gencrl -keyout crl.pem",
+        "openssl x509 -in csr.pem -req -signkey key.pem",
+        "openssl dgst -sha256 -sign key.pem file.txt",
+        "openssl s_client -connect x:443 -provider legacy",
+        "openssl x509 -in cert.pem -config evil.cnf",
+        "openssl s_client -connect x:443 -engine pkcs11",
+        "openssl s_client -connect x:443 -key key.pem",
+    ):
+        err = _is_command_allowed(cmd)
+        assert err is not None, cmd
+        assert "escape-hatch" in err, (cmd, err)
+
+
+def test_xargs_ip_and_openssl_subcommands_are_checked():
+    err = _is_command_allowed("echo 'link set eth0 down' | xargs ip")
+    assert err is not None and "xargs cannot invoke 'ip'" in err
+    err = _is_command_allowed("echo 'genrsa 2048' | xargs openssl")
+    assert err is not None and "xargs cannot invoke 'openssl'" in err

@@ -14,7 +14,7 @@ All built-in tools are called via `builtin__<name>`.
 | `builtin__edit_file`            | `file_path: string`, `old_string: string`, `new_string: string`                                       | **always requires permission**                                                             | Find-and-replace edit (first match only; include surrounding context if ambiguous)                                                                                                                                                                                                                                                                                                                   |
 | `builtin__download_file`        | `url: string`, `file_path: string`                                                                    | **always requires permission**                                                             | Download a file from a URL and save it locally                                                                                                                                                                                                                                                                                                                                                       |
 | `builtin__upload_file`          | `url: string`, `file_path: string`, `method?: string`, `field_name?: string`                          | **always requires permission**                                                             | Upload a local file to an external server via HTTP PUT/POST                                                                                                                                                                                                                                                                                                                                          |
-| `builtin__run_command`          | `command: string`, `timeout?: number` (default 30), `workdir?: string`                                | same as read tools                                                                         | Run allowlisted shell commands + language runtimes (python, node, php, pytest, ...) plus read-only Docker inspection (`docker ps`, `docker logs`, `docker inspect`, `docker compose ps`, `docker buildx du`, ...) with pipes (`\|`) and logical operators (`&&`, `\|\|`) supported. Dangerous metacharacters ($, `, (), {}, !) blocked — even inside double quotes. |
+| `builtin__run_command`          | `command: string`, `timeout?: number` (default 30), `workdir?: string`                                | same as read tools                                                                         | Run allowlisted shell commands + language runtimes (python, node, php, pytest, ...) plus network diagnostics (`dig`, `whois`, `host`, `nslookup`, `getent`, `ping`, `traceroute`) and read-only Docker/`ip`/`openssl` inspection (`docker ps`, `ip addr show`, `openssl x509 -in cert.pem -text -noout`, ...) with pipes (`\|`) and logical operators (`&&`, `\|\|`) supported. Dangerous metacharacters ($, `, (), {}, !) blocked — even inside double quotes. |
 | `builtin__glob`                 | `pattern: string`, `path?: string`                                                                    | same as read tools                                                                         | Recursive file search by glob pattern (e.g. `**/*.py`, `src/**/*.ts`)                                                                                                                                                                                                                                                                                                                                |
 | `builtin__list_directory`       | `path?: string`, `show_hidden?: boolean`                                                              | same as read tools                                                                         | Directory listing with metadata (type, mtime, size)                                                                                                                                                                                                                                                                                                                                                  |
 | `builtin__websearch`            | `query: string`, `max_results?: number` (default 5)                                                   | no permission needed                                                                       | Search the web via DuckDuckGo                                                                                                                                                                                                                                                                                                                                                                        |
@@ -66,6 +66,7 @@ Practical rules:
 - **Encoding & compression (`_ALLOWED_ENCODING_COMPRESSION`):** `md5sum`, `sha1sum`, `sha256sum`, `sha512sum`, `shasum`, `b2sum`, `base64`, `zcat`, `gzcat`, `bzcat`, `xzcat`, `zgrep`, `zless`
 - **Utilities (`_ALLOWED_UTILITIES`):** `echo`, `printf`, `seq`, `date`, `cal`, `expr`, `which`, `getconf`, `whatis`, `apropos`, `tput`, `stty`, `tty`
 - **System info (`_ALLOWED_SYSTEM_INFO`):** `ps`, `top`, `htop`, `pgrep`, `uname`, `hostname`, `whoami`, `id`, `groups`, `who`, `w`, `uptime`, `free`, `lsblk`, `lscpu`, `lsmem`, `nproc`, `arch`, `ss`, `netstat`
+- **Network (`_ALLOWED_NETWORK`):** `dig`, `whois`, `host`, `nslookup`, `getent`, `ping`, `traceroute`, `ip` (read-only subcommands only), `openssl` (read-only subcommands only)
 - **Language runtimes (`_ALLOWED_RUNTIME_COMMANDS`):** `python`, `python3`, `pytest`, `node`, `npm`, `npx`, `ruby`, `go`, `cargo`, `rustc`, `deno`, `bun`, `perl`, `lua`, `php`, `pip`, `pip3`, `uv`, `poetry`, `pipx`
 - **Version control (`_ALLOWED_VCS`):** `git` (read-only subcommands only — mutating verbs are blocked)
 - **Containers (`_ALLOWED_CONTAINERS`):** `docker` (read-only subcommands only — see below)
@@ -75,6 +76,16 @@ Runtimes are provided so you can run tests and scripts (`python -m pytest tests/
 ### Docker (read-only)
 
 `docker` uses an explicit, fail-closed subcommand allowlist — anything not listed is rejected. Allowed: `ps`, `images`, `logs`, `inspect`, `stats`, `history`, `diff`, `top`, `port`, `version`, `info`, `search`, `system df`/`info`, `image`/`container`/`volume`/`network`/`context` `ls`/`inspect`, `manifest inspect`, `compose ps`/`logs`/`config`/`images`/`version`/`ls`/`top`, and `buildx ls`/`inspect`/`du`. Global docker flags (`--context`, `-H`, `--config`, `--tls*`, ...) and common Compose flags (`-f`, `-p`, `--env-file`, `--profile`, ...) may precede the subcommand. Mutating subcommands (`run`, `exec`, `build`, `rm`, `prune`, `cp`, `save`, `push`, `pull`, `compose up`/`down`/`run`, `buildx build`, etc.) are rejected, as are `compose config -o`/`--output` and `buildx inspect --bootstrap`.
+
+### `ip` (read-only)
+
+`ip` uses an explicit, fail-closed read-only object/action allowlist. A bare object defaults to `show`. Allowed: `addr`/`address` `show`/`list`, `route` `show`/`list`/`get`, `link` `show`/`list`, `neigh`/`neighbor`/`neighbour` `show`, `rule` `show`/`list`, `maddr`/`mroute`/`nexthop` `show`, `netns` `list`/`identify`/`pids`, `vrf` `list`. Global flags such as `-4`, `-6`, `-br`, `-j`, `-s`, and `-n <netns>` may precede the object. Mutating verbs (`addr add`, `link set`, `route del`, `neigh flush`, `netns add`/`delete`, ...) and command-execution escapes (`netns exec`, `vrf exec`, `-b`/`-batch`/`-force`, including attached `-bFILE`) are rejected.
+
+### `openssl` (read-only)
+
+`openssl` uses an explicit, fail-closed read-only subcommand allowlist: `version`, `s_client`, `x509`, `verify`, `ciphers`, `crl`, `asn1parse`, `errstr`, `list`, `rand`, `dgst`. Other subcommands (`req`, `ca`, `genrsa`, `genpkey`, `enc`, `s_server`, `pkcs12`, ...) are rejected. Arg-based file writes, signing, and provider/engine/config loading are also blocked (`-out`, `-outform`, `-keyout`, `-sess_out`, `-CA`/`-CAkey`/`-CAcreateserial`/`-CAserial`, `-sign`/`-signkey`, `-gencrl`, `-req`, `-inkey`, `-key`, `-cert`, `-config`, `-engine`, `-provider`, ...). `-CAfile`, `-noout`, and `-text` remain usable for certificate inspection.
+
+Network-capable shell binaries (`dig`, `whois`, `ping`, `openssl s_client`, ...) are **not** gated by offline mode and do not pass through the SSRF guard; they follow `run_command`'s permission and workspace rules instead.
 
 Use the `workdir` parameter to change directory. `cd` does not persist since each command runs in a fresh subshell.
 
@@ -117,9 +128,15 @@ Example safe commands:
 - ✓ `docker ps -a` — list all containers
 - ✓ `docker compose ps && docker compose logs --tail 20` — inspect a Compose project
 - ✓ `docker inspect web | jq '.[0].State.Status'` — inspect container state
+- ✓ `dig +short example.com` — query DNS
+- ✓ `ip -4 addr show dev eth0` — inspect interface addresses
+- ✓ `openssl s_client -connect example.com:443 -showcerts` — inspect TLS certificate chain
 - ✗ `cat file | rm -rf /` — rm not allowlisted
 - ✗ `docker run --rm alpine` — mutating Docker subcommand
 - ✗ `docker compose up -d` — mutating Compose subcommand
+- ✗ `ip link set eth0 down` — mutating ip action
+- ✗ `openssl req -new -key key.pem` — non-read-only OpenSSL subcommand
+- ✗ `openssl x509 -in cert.pem -out copy.pem` — arg-based file write
 - ✗ `echo $(whoami)` — command substitution blocked
 
 ## MCP server tools

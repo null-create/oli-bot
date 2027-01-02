@@ -31,13 +31,32 @@ def isolated_home(tmp_path, monkeypatch):
 
 @pytest.fixture
 def server_env(isolated_home):
+    import site
+
     env = {}
     for key, value in os.environ.items():
         if key.startswith("OLI_"):
             continue
         env[key] = value
+    # Preserve access to dependencies installed for this interpreter even though
+    # HOME points at an isolated temp dir (which hides the real user site).
+    site_paths: list[str] = []
+    try:
+        site_paths.extend(site.getsitepackages())
+    except Exception:
+        pass
+    try:
+        site_paths.append(site.getusersitepackages())
+    except Exception:
+        pass
+    existing = env.get("PYTHONPATH", "")
+    pythonpath = os.pathsep.join(
+        [p for p in [existing, *site_paths] if p]
+    )
     env["HOME"] = str(isolated_home)
     env["PYTHONUNBUFFERED"] = "1"
+    if pythonpath:
+        env["PYTHONPATH"] = pythonpath
     return env
 
 

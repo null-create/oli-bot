@@ -458,7 +458,7 @@ class MCPClientManager:
     async def disconnect_all(self) -> None:
         try:
             await self._exit_stack.aclose()
-        except (RuntimeError, BaseExceptionGroup):
+        except _MCPShutdownErrors:
             logger.debug(
                 "Suppressed cancel scope error during MCP shutdown (known SDK issue)"
             )
