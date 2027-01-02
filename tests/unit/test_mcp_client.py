@@ -7,6 +7,7 @@ stdio vs HTTP client construction, disconnect teardown, and builtin tool routing
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 
 import pytest
@@ -216,6 +217,65 @@ async def test_disconnect_all_closes_clients_and_clears_cache(tmp_path, monkeypa
     assert not m._clients
     assert not m._tool_cache
     assert fake.entered == 0
+
+
+def _aclose_raising(error):
+    async def aclose():
+        raise error
+
+    return aclose
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error",
+    [
+        RuntimeError(
+            "Attempted to exit cancel scope in a different task than it was entered in"
+        ),
+        ExceptionGroup(
+            "mcp teardown",
+            [
+                RuntimeError(
+                    "Attempted to exit cancel scope in a different task than it was entered in"
+                )
+            ],
+        ),
+    ],
+)
+async def test_disconnect_all_suppresses_known_cancel_scope_errors(
+    tmp_path, monkeypatch, error
+):
+    m = _manager(tmp_path, monkeypatch)
+    monkeypatch.setattr(m._exit_stack, "aclose", _aclose_raising(error))
+    await m.disconnect_all()
+    assert not m._clients
+    assert not m._tool_cache
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error",
+    [
+        RuntimeError("unexpected teardown failure"),
+        BaseExceptionGroup(
+            "cancelled teardown",
+            [
+                asyncio.CancelledError(),
+                RuntimeError(
+                    "Attempted to exit cancel scope in a different task than it was entered in"
+                ),
+            ],
+        ),
+    ],
+)
+async def test_disconnect_all_propagates_unexpected_errors(
+    tmp_path, monkeypatch, error
+):
+    m = _manager(tmp_path, monkeypatch)
+    monkeypatch.setattr(m._exit_stack, "aclose", _aclose_raising(error))
+    with pytest.raises(type(error)):
+        await m.disconnect_all()
 
 
 @pytest.mark.asyncio

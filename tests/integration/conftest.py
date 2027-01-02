@@ -347,9 +347,7 @@ def mcp_http_script(tmp_path):
     Yields a dict with ``command`` / ``args`` / ``url`` / ``proc``; the
     subprocess is terminated on teardown.
     """
-    port = _free_port()
-    url = f"http://127.0.0.1:{port}/mcp"
-    src = textwrap.dedent(f"""\
+    src = textwrap.dedent("""\
         import asyncio
 
         from mcp.server.mcpserver import MCPServer
@@ -369,30 +367,55 @@ def mcp_http_script(tmp_path):
         ))
         """)
     path = tmp_path / "mock_mcp_http_server.py"
-    path.write_text(src)
-    proc = subprocess.Popen(
-        [sys.executable, str(path)],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    deadline = time.time() + 15
-    while time.time() < deadline:
+    log_path = tmp_path / "mock_mcp_http_server.log"
+    last_log = ""
+    for _attempt in range(3):
+        port = _free_port()
+        path.write_text(src.format(port=port))
+        with open(log_path, "w+") as log_file:
+            proc = subprocess.Popen(
+                [sys.executable, str(path)],
+                stdout=log_file,
+                stderr=subprocess.STDOUT,
+            )
+            deadline = time.time() + 20
+            while time.time() < deadline:
+                if proc.poll() is not None:
+                    last_log = log_path.read_text()
+                    if "address already in use" in last_log.lower():
+                        break
+                    raise RuntimeError(
+                        f"MCP HTTP server exited early ({proc.returncode}): "
+                        f"{last_log[-2000:]}"
+                    )
+                if (
+                    f"Uvicorn running on http://127.0.0.1:{port}"
+                    in log_path.read_text()
+                ):
+                    break
+                time.sleep(0.05)
+            else:
+                proc.kill()
+                proc.wait(timeout=5)
+                last_log = log_path.read_text()
+                continue
+        if proc.poll() is not None:
+            continue  # port was claimed in the race; try another one
         try:
-            with socket.create_connection(("127.0.0.1", port), timeout=0.2):
-                break
-        except OSError:
-            time.sleep(0.05)
-    else:
-        proc.kill()
-        raise RuntimeError("MCP HTTP server never came up")
-    try:
-        yield {"command": sys.executable, "args": [str(path)], "url": url, "proc": proc}
-    finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+            yield {
+                "command": sys.executable,
+                "args": [str(path)],
+                "url": f"http://127.0.0.1:{port}/mcp",
+                "proc": proc,
+            }
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        return
+    raise RuntimeError("MCP HTTP server never came up: " + last_log[-2000:])
 
 
 @pytest.fixture
