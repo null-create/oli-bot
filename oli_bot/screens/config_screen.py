@@ -179,9 +179,11 @@ class ConfigScreen(ModalScreen[dict | None]):
 
     BINDINGS = [("escape", "cancel", "Cancel")]
 
-    def __init__(self, settings: dict):
+    def __init__(self, settings: dict, *, auto_approve_permissions: bool = False):
         super().__init__()
         self._settings = settings
+        # TUI-lifetime only (not persisted in settings.json).
+        self.auto_approve_permissions = bool(auto_approve_permissions)
 
     def compose(self) -> ComposeResult:
         s = self._settings
@@ -466,6 +468,11 @@ class ConfigScreen(ModalScreen[dict | None]):
                     id="cfg-use-agent-pool",
                     value=bool(mp.get("use_agent_pool", False)),
                 )
+                yield Checkbox(
+                    "AUTO-approve tool permissions in AGENTS mode (this TUI session only)",
+                    id="cfg-auto-approve-permissions",
+                    value=bool(self.auto_approve_permissions),
+                )
                 yield Input(
                     placeholder=f"Agent pool size ({mp.get('agent_pool_size', 5)})",
                     id="cfg-agent-pool-size",
@@ -721,6 +728,8 @@ class ConfigScreen(ModalScreen[dict | None]):
 
         ll = self.query_one("#cfg-log-level", RadioSet)
         log_level = self._radio_label(ll, "INFO")
+        # TUI-only toggle: not written to settings.json.
+        self.auto_approve_permissions = self._bool("#cfg-auto-approve-permissions")
 
         settings = {
             "backend": backend,
