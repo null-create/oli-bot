@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
 if TYPE_CHECKING:
     from .profiles.permissions import ProfilePermissionEnforcer
 
+import anyio
 import httpx2
 from mcp.client import Client
 from mcp.client.stdio import stdio_client, StdioServerParameters
@@ -23,6 +24,32 @@ from .sessions import Session
 from .models import MCPServerConfig
 
 logger = logging.getLogger(__name__)
+
+# Closing a stdio / streamable-HTTP MCP transport from a different task than
+# the one that entered its anyio cancel scope raises a RuntimeError (often
+# wrapped in an ExceptionGroup), alongside closed/broken stream errors.
+# Suppress only those known teardown errors; genuine failures and
+# cancellations must still propagate.
+_MCPShutdownErrors = (
+    RuntimeError,
+    BaseExceptionGroup,
+    anyio.ClosedResourceError,
+    anyio.BrokenResourceError,
+    anyio.EndOfStream,
+)
+
+
+def _is_mcp_shutdown_error(exc: BaseException) -> bool:
+    if isinstance(exc, BaseExceptionGroup):
+        return bool(exc.exceptions) and all(
+            _is_mcp_shutdown_error(child) for child in exc.exceptions
+        )
+    if isinstance(
+        exc,
+        (anyio.ClosedResourceError, anyio.BrokenResourceError, anyio.EndOfStream),
+    ):
+        return True
+    return isinstance(exc, RuntimeError) and "cancel scope" in str(exc).lower()
 
 
 class MCPToolManager:
@@ -458,9 +485,12 @@ class MCPClientManager:
     async def disconnect_all(self) -> None:
         try:
             await self._exit_stack.aclose()
-        except (RuntimeError, BaseExceptionGroup):
+        except _MCPShutdownErrors as exc:
+            if not _is_mcp_shutdown_error(exc):
+                raise
             logger.debug(
-                "Suppressed cancel scope error during MCP shutdown (known SDK issue)"
+                "Suppressed cancel scope error during MCP shutdown (known SDK issue): %s",
+                exc,
             )
         self._clients.clear()
         self.oauth_handler = None

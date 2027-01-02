@@ -1,15 +1,34 @@
 """Tests for ConfigScreen model input rendering and save round-trip."""
 
 from textual.app import App
+from textual.widgets import Input, Label
 
 from oli_bot.screens import ConfigScreen
-from oli_bot.screens.config_screen import CONFIG_FIELDS
+from oli_bot.screens.config_screen import CONFIG_FIELDS, FIELD_NAMES
 from oli_bot.settings import SETTINGS_FLAT_MAP
 
 
 def test_config_fields_cover_every_setting():
     """Every flat setting must have a control in the /config screen."""
     assert set(CONFIG_FIELDS) == set(SETTINGS_FLAT_MAP)
+
+
+async def test_config_screen_labels_every_text_input_with_its_field_name():
+    """Prefilled inputs show their config field name above the text entry."""
+    app = _HostApp(_settings())
+    async with app.run_test() as pilot:
+        screen = app.screen
+        inputs = list(screen.query(Input))
+        assert inputs
+        for widget in inputs:
+            selector = f"#{widget.id}"
+            assert selector in FIELD_NAMES
+            siblings = list(widget.parent.children)
+            index = siblings.index(widget)
+            assert index > 0
+            label = siblings[index - 1]
+            assert isinstance(label, Label)
+            assert str(label.render()) == FIELD_NAMES[selector]
 
 
 def _settings() -> dict:

@@ -46,6 +46,22 @@ _ALLOWED_TEXT_SEARCH: frozenset[str] = frozenset(
 # Read-only VCS inspection. Mutating subcommands are blocked via DENIED_ARGS below.
 _ALLOWED_VCS: frozenset[str] = frozenset({"git"})
 
+# Network diagnostics and inspection. `ip` and `openssl` are additionally
+# gated by explicit read-only subcommand allowlists — see below.
+_ALLOWED_NETWORK: frozenset[str] = frozenset(
+    {
+        "dig",
+        "whois",
+        "host",
+        "nslookup",
+        "getent",
+        "ping",
+        "traceroute",
+        "ip",
+        "openssl",
+    }
+)
+
 # Container inspection. Only explicitly allowlisted read-only subcommand paths
 # may run — see _DOCKER_READ_ONLY_SUBCOMMANDS.
 _ALLOWED_CONTAINERS: frozenset[str] = frozenset({"docker"})
@@ -164,6 +180,7 @@ _ALLOWED_RUNTIME_COMMANDS: frozenset[str] = frozenset(
         "go",
         "cargo",
         "rustc",
+        "gcc",
         "deno",
         "bun",
         "perl",
@@ -266,6 +283,48 @@ _DOCKER_READ_ONLY_SUBCOMMANDS: frozenset[str] = frozenset(
     }
 )
 
+# iproute2 global flags that consume a value, skipped before matching the
+# object/action pair. `-b`/`-batch` are also listed here so their argument is
+# not mistaken for a subcommand, but they are denied outright below.
+_IP_GLOBAL_VALUE_FLAGS: frozenset[str] = frozenset({"-n", "-netns", "-b", "-batch"})
+
+# Read-only `ip` object -> actions. A bare object (e.g. `ip addr`) is treated
+# as its default `show` action. Anything else — notably `netns exec`,
+# `vrf exec`, `link set`, `addr add`, `route del`, `neigh flush` — is rejected.
+_IP_READ_ONLY_ACTIONS: dict[str, frozenset[str]] = {
+    "addr": frozenset({"show", "list"}),
+    "address": frozenset({"show", "list"}),
+    "route": frozenset({"show", "list", "get"}),
+    "link": frozenset({"show", "list"}),
+    "neigh": frozenset({"show"}),
+    "neighbor": frozenset({"show"}),
+    "neighbour": frozenset({"show"}),
+    "rule": frozenset({"show", "list"}),
+    "maddr": frozenset({"show"}),
+    "mroute": frozenset({"show"}),
+    "nexthop": frozenset({"show"}),
+    "netns": frozenset({"list", "identify", "pids"}),
+    "vrf": frozenset({"list"}),
+}
+
+# Explicit read-only OpenSSL subcommands. All other subcommands (key/cert
+# generation, signing, encryption, `s_server`, `req`, `ca`, ...) are rejected.
+_OPENSSL_READ_ONLY_SUBCOMMANDS: frozenset[str] = frozenset(
+    {
+        "version",
+        "s_client",
+        "x509",
+        "verify",
+        "ciphers",
+        "crl",
+        "asn1parse",
+        "errstr",
+        "list",
+        "rand",
+        "dgst",
+    }
+)
+
 
 ALLOWED_COMMANDS: frozenset[str] = (
     _ALLOWED_FILESYSTEM_READ
@@ -274,6 +333,7 @@ ALLOWED_COMMANDS: frozenset[str] = (
     | _ALLOWED_ENCODING_COMPRESSION
     | _ALLOWED_UTILITIES
     | _ALLOWED_SYSTEM_INFO
+    | _ALLOWED_NETWORK
     | _ALLOWED_RUNTIME_COMMANDS
     | _ALLOWED_VCS
     | _ALLOWED_CONTAINERS
@@ -342,6 +402,25 @@ DENIED_ARGS: dict[str, tuple[str, ...]] = {
     # ``compose config -o`` writes a file and ``buildx inspect --bootstrap``
     # can create/start a builder; both escape the read-only subcommand set.
     "docker": ("-o", "--output", "--bootstrap"),
+    # `-b`/`-batch` reads and executes an ip command script (bypassing the
+    # read-only object/action check); `-force` keeps going after errors in it.
+    "ip": ("-b", "-batch", "-force"),
+    # Flags that turn allowed openssl subcommands into writers/signers or load
+    # arbitrary shared objects via providers/engines/config.
+    "openssl": (
+        "-CA",
+        "-sign",
+        "-gencrl",
+        "-req",
+        "-inkey",
+        "-days",
+        "-set_serial",
+        "-extensions",
+        "-key",
+        "-cert",
+        "-passin",
+        "-passout",
+    ),
 }
 
 # Commands whose in-place edit or scripting flags have a prefix form we must
@@ -359,6 +438,20 @@ DENIED_ARG_PREFIXES: dict[str, tuple[str, ...]] = {
     "git": ("-c", "--config-env"),
     # pflag accepts attached shorthand values (``-oFILE``) as well as ``-o``.
     "docker": ("-o", "--output="),
+    # Attached short-option values (`-outFILE`, `-providerPATH`, ...).
+    "openssl": (
+        "-out",
+        "-keyout",
+        "-sess_out",
+        "-CAkey",
+        "-CAcreateserial",
+        "-CAserial",
+        "-signkey",
+        "-extfile",
+        "-config",
+        "-engine",
+        "-provider",
+    ),
 }
 
 # Characters that must never appear anywhere in the raw command string, quoted
@@ -397,11 +490,12 @@ def register_tools(manager: BuiltinToolManager) -> None:
         description="Run a shell command and return its output. "
         "Use this for text processing (grep, sed, awk, jq), listing files (ls, find), "
         "reading files (cat, head, tail), inspecting binaries/executables (objdump, readelf, nm, size), "
-        "process info (ps), disk usage (df, du), running tests / scripts via language runtimes, "
+        "process info (ps), disk usage (df, du), network diagnostics (dig, whois, host, "
+        "nslookup, getent, ping, traceroute), running tests / scripts via language runtimes, "
         "and other CLI tasks. "
         "Allowlist highlights: grep/rg/ag, sed, awk, xargs, jq/yq, tee, find, ls, cat, "
         "head, tail, wc, sort, uniq, cut, tr, diff, file, stat, sha*sum, base64, echo, pwd, "
-        "strings, hexdump, od, xxd, objdump, readelf, nm, size. "
+        "strings, hexdump, od, xxd, objdump, readelf, nm, size, ss, netstat. "
         "Language runtimes: python/python3/pytest, node/npm/npx, ruby, go, cargo/rustc, "
         "deno, bun, perl, lua, php, plus pip/pip3/uv/poetry/pipx — e.g. `python -m pytest tests/`, "
         "`pytest -q`, `node script.js`, `php script.php`. "
@@ -426,6 +520,15 @@ def register_tools(manager: BuiltinToolManager) -> None:
         "compose ps/logs/config/images/version/ls/top, and buildx ls/inspect/du. "
         "Mutating Docker subcommands (run, exec, build, rm, prune, cp, save, push, "
         "pull, compose up/down/run, buildx build, etc.) are rejected. "
+        "`ip` is allowed for read-only inspection only — addr/address show|list, "
+        "route show|list|get, link show|list, neigh/neighbor/neighbour show, rule show|list, "
+        "maddr/mroute/nexthop show, netns list|identify|pids, vrf list (or the bare object). "
+        "Mutating subcommands (addr add, link set, route del, netns exec, vrf exec, etc.) "
+        "and `-b`/`-batch`/`-force` are blocked. "
+        "`openssl` is allowed for read-only inspection only — version, s_client, x509, "
+        "verify, ciphers, crl, asn1parse, errstr, list, rand, dgst. Other subcommands "
+        "(req, ca, genrsa, enc, s_server, ...) are rejected, as are output/signing/provider "
+        "flags (-out, -keyout, -sess_out, -CAkey, -signkey, -config, -engine, -provider, etc.). "
         "Blocked: input redirects (<), subshells `()`, and shell expansion "
         "(`$`, backticks, `$()`, `${...}`, `{}`, `!`) — including when the "
         "expansion is wrapped in double quotes — plus sed/awk in-place edit "
@@ -621,6 +724,39 @@ def _check_docker_argv(args: list[str]) -> Optional[str]:
     return f"Error: Docker subcommand '{label}' is not read-only."
 
 
+def _check_ip_argv(args: list[str]) -> Optional[str]:
+    """Reject ip invocations outside the read-only object/action set."""
+    # getopt_long accepts attached short-option values: `-bFILE` would load
+    # and execute a command script, bypassing the object/action check.
+    for arg in args:
+        if arg.startswith("-b") and arg not in ("-br", "-brief", "--brief"):
+            return (
+                f"Error: Argument '{arg}' is not allowed for 'ip' "
+                f"(escape-hatch protection)."
+            )
+
+    idx = _skip_flags(args, _IP_GLOBAL_VALUE_FLAGS)
+    path = args[idx:]
+    if not path:
+        return "Error: ip requires an explicit read-only object."
+    actions = _IP_READ_ONLY_ACTIONS.get(path[0])
+    if actions is None:
+        return f"Error: ip object '{path[0]}' is not read-only."
+    if len(path) == 1 or path[1] in actions:
+        return None
+    return f"Error: ip action '{path[0]} {path[1]}' is not read-only."
+
+
+def _check_openssl_argv(args: list[str]) -> Optional[str]:
+    """Reject openssl invocations outside the read-only subcommand set."""
+    if not args:
+        return "Error: OpenSSL requires an explicit read-only subcommand."
+    sub = args[0]
+    if sub not in _OPENSSL_READ_ONLY_SUBCOMMANDS:
+        return f"Error: OpenSSL subcommand '{sub}' is not read-only."
+    return None
+
+
 def _check_command_argv(tokens: list[str]) -> Optional[str]:
     """Validate the argv of a single command (no redirects) against the allowlist.
 
@@ -655,6 +791,16 @@ def _check_command_argv(tokens: list[str]) -> Optional[str]:
 
     if base == "docker":
         err = _check_docker_argv(tokens[1:])
+        if err is not None:
+            return err
+
+    if base == "ip":
+        err = _check_ip_argv(tokens[1:])
+        if err is not None:
+            return err
+
+    if base == "openssl":
+        err = _check_openssl_argv(tokens[1:])
         if err is not None:
             return err
 

@@ -81,6 +81,12 @@ CONFIG_FIELDS: dict[str, str] = {
     "egress_audit_enabled": "#cfg-egress-audit-enabled",
 }
 
+# Widget selector -> flat config field name, used to label each text entry
+# persistently (placeholders disappear as soon as a value is present).
+FIELD_NAMES: dict[str, str] = {
+    selector: name for name, selector in CONFIG_FIELDS.items()
+}
+
 
 class ConfigScreen(ModalScreen[dict | None]):
     """Configure model params, backend, models, workspace, and session settings."""
@@ -119,6 +125,7 @@ class ConfigScreen(ModalScreen[dict | None]):
     .config-label {
         padding: 0 0 0 0;
         margin-bottom: 0;
+        height: 1;
     }
 
     RadioSet {
@@ -179,9 +186,18 @@ class ConfigScreen(ModalScreen[dict | None]):
 
     BINDINGS = [("escape", "cancel", "Cancel")]
 
-    def __init__(self, settings: dict):
+    def __init__(self, settings: dict, *, auto_approve_permissions: bool = False):
         super().__init__()
         self._settings = settings
+        # TUI-lifetime only (not persisted in settings.json).
+        self.auto_approve_permissions = bool(auto_approve_permissions)
+
+    def _labeled_input(self, **kwargs) -> ComposeResult:
+        """Yield a text entry preceded by its flat config field name."""
+        selector = f"#{kwargs['id']}"
+        name = FIELD_NAMES.get(selector, kwargs.get("placeholder", ""))
+        yield Label(name, classes="config-label")
+        yield Input(**kwargs)
 
     def compose(self) -> ComposeResult:
         s = self._settings
@@ -210,26 +226,26 @@ class ConfigScreen(ModalScreen[dict | None]):
                     "OpenAI", id="openai-section-title", classes="section-title"
                 )
                 with Container(id="openai-section"):
-                    yield Input(
+                    yield from self._labeled_input(
                         placeholder="API Key",
                         id="cfg-openai-api-key",
                         classes="config-input",
                         password=True,
                         value=op.get("api_key", ""),
                     )
-                    yield Input(
+                    yield from self._labeled_input(
                         placeholder="Base URL",
                         id="cfg-openai-base-url",
                         classes="config-input",
                         value=op.get("base_url", "https://api.openai.com/v1"),
                     )
-                    yield Input(
+                    yield from self._labeled_input(
                         placeholder="Large model",
                         id="cfg-openai-large-model",
                         classes="config-input",
                         value=op.get("large_model", "gpt-5"),
                     )
-                    yield Input(
+                    yield from self._labeled_input(
                         placeholder="Small model",
                         id="cfg-openai-small-model",
                         classes="config-input",
@@ -241,7 +257,7 @@ class ConfigScreen(ModalScreen[dict | None]):
                         RadioButton("bedrock", id="vs-bedrock"),
                         id="cfg-openai-vision-style",
                     )
-                    yield Input(
+                    yield from self._labeled_input(
                         placeholder='Optional headers (JSON, e.g. {"X-Token": "..."})',
                         id="cfg-openai-optional-headers",
                         classes="config-input",
@@ -257,25 +273,25 @@ class ConfigScreen(ModalScreen[dict | None]):
                     "Ollama", id="ollama-section-title", classes="section-title"
                 )
                 with Container(id="ollama-section"):
-                    yield Input(
+                    yield from self._labeled_input(
                         placeholder="Base URL",
                         id="cfg-ollama-base-url",
                         classes="config-input",
                         value=ol.get("base_url", "http://localhost:11434"),
                     )
-                    yield Input(
+                    yield from self._labeled_input(
                         placeholder="Large model",
                         id="cfg-ollama-large-model",
                         classes="config-input",
                         value=ol.get("large_model", ""),
                     )
-                    yield Input(
+                    yield from self._labeled_input(
                         placeholder="Small model",
                         id="cfg-ollama-small-model",
                         classes="config-input",
                         value=ol.get("small_model", ""),
                     )
-                    yield Input(
+                    yield from self._labeled_input(
                         placeholder="Context size (tokens)",
                         id="cfg-ollama-ctx-size",
                         classes="config-input",
@@ -293,7 +309,7 @@ class ConfigScreen(ModalScreen[dict | None]):
                         id="cfg-hf-remote",
                         value=bool(hf.get("remote", False)),
                     )
-                    yield Input(
+                    yield from self._labeled_input(
                         placeholder="Base URL",
                         id="cfg-hf-base-url",
                         classes="config-input",
@@ -301,20 +317,20 @@ class ConfigScreen(ModalScreen[dict | None]):
                             "base_url", "https://api-inference.huggingface.co"
                         ),
                     )
-                    yield Input(
+                    yield from self._labeled_input(
                         placeholder="API Key",
                         id="cfg-hf-api-key",
                         classes="config-input",
                         password=True,
                         value=hf.get("api_key", ""),
                     )
-                    yield Input(
+                    yield from self._labeled_input(
                         placeholder="Large model",
                         id="cfg-hf-large-model",
                         classes="config-input",
                         value=hf.get("large_model", ""),
                     )
-                    yield Input(
+                    yield from self._labeled_input(
                         placeholder="Small model",
                         id="cfg-hf-small-model",
                         classes="config-input",
@@ -327,25 +343,25 @@ class ConfigScreen(ModalScreen[dict | None]):
                     classes="section-title",
                 )
                 with Container(id="transformers-section"):
-                    yield Input(
+                    yield from self._labeled_input(
                         placeholder="Model name or path",
                         id="cfg-tr-model",
                         classes="config-input",
                         value=tr.get("model", ""),
                     )
-                    yield Input(
+                    yield from self._labeled_input(
                         placeholder="Small model",
                         id="cfg-tr-small-model",
                         classes="config-input",
                         value=tr.get("small_model", ""),
                     )
-                    yield Input(
+                    yield from self._labeled_input(
                         placeholder="Device (auto, cuda, cpu)",
                         id="cfg-tr-device",
                         classes="config-input",
                         value=tr.get("device", "auto"),
                     )
-                    yield Input(
+                    yield from self._labeled_input(
                         placeholder="Dtype (auto, float16, bfloat16, float32)",
                         id="cfg-tr-dtype",
                         classes="config-input",
@@ -358,61 +374,61 @@ class ConfigScreen(ModalScreen[dict | None]):
                     )
 
                 yield Label("Model Parameters", classes="section-title")
-                yield Input(
-                    placeholder=f"Max tokens ({mp.get('max_tokens', 2048)})",
+                yield from self._labeled_input(
+                    placeholder="Max tokens",
                     id="cfg-max-tokens",
                     classes="config-input",
                     value=str(mp.get("max_tokens", 2048)),
                 )
-                yield Input(
-                    placeholder=f"Temperature ({mp.get('temperature', 0.7)})",
+                yield from self._labeled_input(
+                    placeholder="Temperature",
                     id="cfg-temperature",
                     classes="config-input",
                     value=str(mp.get("temperature", 0.7)),
                 )
-                yield Input(
-                    placeholder=f"Max retries ({mp.get('max_retries', 3)})",
+                yield from self._labeled_input(
+                    placeholder="Max retries",
                     id="cfg-max-retries",
                     classes="config-input",
                     value=str(mp.get("max_retries", 3)),
                 )
-                yield Input(
-                    placeholder=f"Retry delay ({mp.get('retry_delay', 1.0)})",
+                yield from self._labeled_input(
+                    placeholder="Retry delay (seconds)",
                     id="cfg-retry-delay",
                     classes="config-input",
                     value=str(mp.get("retry_delay", 1.0)),
                 )
-                yield Input(
-                    placeholder=f"Request timeout ({mp.get('request_timeout', 30.0)})",
+                yield from self._labeled_input(
+                    placeholder="Request timeout (seconds)",
                     id="cfg-request-timeout",
                     classes="config-input",
                     value=str(mp.get("request_timeout", 30.0)),
                 )
-                yield Input(
-                    placeholder=f"Max messages ({mp.get('max_messages', 100)})",
+                yield from self._labeled_input(
+                    placeholder="Max messages",
                     id="cfg-max-messages",
                     classes="config-input",
                     value=str(mp.get("max_messages", 100)),
                 )
-                yield Input(
-                    placeholder=f"Max tool iterations ({mp.get('max_tool_iterations', 25)})",
+                yield from self._labeled_input(
+                    placeholder="Max tool iterations",
                     id="cfg-max-tool-iterations",
                     classes="config-input",
                     value=str(mp.get("max_tool_iterations", 25)),
                 )
-                yield Input(
-                    placeholder=f"Stream timeout ({mp.get('stream_timeout', 300.0)})",
+                yield from self._labeled_input(
+                    placeholder="Stream timeout (seconds)",
                     id="cfg-stream-timeout",
                     classes="config-input",
                     value=str(mp.get("stream_timeout", 300.0)),
                 )
-                yield Input(
-                    placeholder=f"First chunk timeout ({mp.get('first_chunk_timeout', 600.0)})",
+                yield from self._labeled_input(
+                    placeholder="First chunk timeout (seconds)",
                     id="cfg-first-chunk-timeout",
                     classes="config-input",
                     value=str(mp.get("first_chunk_timeout", 600.0)),
                 )
-                yield Input(
+                yield from self._labeled_input(
                     placeholder="Model filters (comma-sep, e.g. :cloud,-cloud)",
                     id="cfg-model-filters",
                     classes="config-input",
@@ -420,20 +436,20 @@ class ConfigScreen(ModalScreen[dict | None]):
                 )
 
                 yield Label("Tool Result Truncation", classes="section-title")
-                yield Input(
-                    placeholder=f"Small model max chars ({mp.get('truncation_max_chars_small', 4000)})",
+                yield from self._labeled_input(
+                    placeholder="Small model max chars",
                     id="cfg-truncation-small",
                     classes="config-input",
                     value=str(mp.get("truncation_max_chars_small", 4000)),
                 )
-                yield Input(
-                    placeholder=f"Large model max chars ({mp.get('truncation_max_chars_large', 100000)})",
+                yield from self._labeled_input(
+                    placeholder="Large model max chars",
                     id="cfg-truncation-large",
                     classes="config-input",
                     value=str(mp.get("truncation_max_chars_large", 100000)),
                 )
-                yield Input(
-                    placeholder=f"Max write_file chars ({mp.get('max_write_chars', 100000)})",
+                yield from self._labeled_input(
+                    placeholder="Max write_file chars",
                     id="cfg-max-write-chars",
                     classes="config-input",
                     value=str(mp.get("max_write_chars", 100000)),
@@ -466,14 +482,19 @@ class ConfigScreen(ModalScreen[dict | None]):
                     id="cfg-use-agent-pool",
                     value=bool(mp.get("use_agent_pool", False)),
                 )
-                yield Input(
-                    placeholder=f"Agent pool size ({mp.get('agent_pool_size', 5)})",
+                yield Checkbox(
+                    "AUTO-approve tool permissions in AGENTS mode (this TUI session only)",
+                    id="cfg-auto-approve-permissions",
+                    value=bool(self.auto_approve_permissions),
+                )
+                yield from self._labeled_input(
+                    placeholder="Agent pool size",
                     id="cfg-agent-pool-size",
                     classes="config-input",
                     value=str(mp.get("agent_pool_size", 5)),
                 )
-                yield Input(
-                    placeholder=f"agents.yaml path ({mp.get('agents_yaml') or 'auto-locate'})",
+                yield from self._labeled_input(
+                    placeholder="agents.yaml path (blank = auto-locate)",
                     id="cfg-agents-yaml",
                     classes="config-input",
                     value=str(mp.get("agents_yaml", "")),
@@ -481,44 +502,44 @@ class ConfigScreen(ModalScreen[dict | None]):
 
                 vo = s.get("voice", {})
                 yield Label("Voice", classes="section-title")
-                yield Input(
-                    placeholder=f"Whisper model ({vo.get('whisper_model', 'base')})",
+                yield from self._labeled_input(
+                    placeholder="Whisper model",
                     id="cfg-voice-whisper-model",
                     classes="config-input",
                     value=vo.get("whisper_model", "base"),
                 )
-                yield Input(
+                yield from self._labeled_input(
                     placeholder="Piper model path (.onnx)",
                     id="cfg-voice-piper-model",
                     classes="config-input",
                     value=vo.get("piper_model", "en_US-lessac-medium.onnx"),
                 )
-                yield Input(
-                    placeholder=f"Sample rate ({vo.get('sample_rate', 16000)})",
+                yield from self._labeled_input(
+                    placeholder="Sample rate (Hz)",
                     id="cfg-voice-sample-rate",
                     classes="config-input",
                     value=str(vo.get("sample_rate", 16000)),
                 )
-                yield Input(
-                    placeholder=f"Frame duration ms, 10|20|30 ({vo.get('frame_duration_ms', 30)})",
+                yield from self._labeled_input(
+                    placeholder="Frame duration ms, 10|20|30",
                     id="cfg-voice-frame-duration-ms",
                     classes="config-input",
                     value=str(vo.get("frame_duration_ms", 30)),
                 )
-                yield Input(
-                    placeholder=f"VAD aggressiveness 0-3 ({vo.get('vad_aggressiveness', 2)})",
+                yield from self._labeled_input(
+                    placeholder="VAD aggressiveness 0-3",
                     id="cfg-voice-vad-aggressiveness",
                     classes="config-input",
                     value=str(vo.get("vad_aggressiveness", 2)),
                 )
-                yield Input(
-                    placeholder=f"Silence timeout ms ({vo.get('silence_timeout_ms', 800)})",
+                yield from self._labeled_input(
+                    placeholder="Silence timeout ms",
                     id="cfg-voice-silence-timeout-ms",
                     classes="config-input",
                     value=str(vo.get("silence_timeout_ms", 800)),
                 )
-                yield Input(
-                    placeholder=f"Max record seconds ({vo.get('max_record_seconds', 15)})",
+                yield from self._labeled_input(
+                    placeholder="Max record seconds",
                     id="cfg-voice-max-record-seconds",
                     classes="config-input",
                     value=str(vo.get("max_record_seconds", 15)),
@@ -534,8 +555,8 @@ class ConfigScreen(ModalScreen[dict | None]):
                     RadioButton("ERROR", id="ll-error"),
                     id="cfg-log-level",
                 )
-                yield Input(
-                    placeholder=f"Log file ({lg.get('log_file', 'logs/backend.ndjson')})",
+                yield from self._labeled_input(
+                    placeholder="Log file",
                     id="cfg-log-file",
                     classes="config-input",
                     value=lg.get("log_file", "logs/backend.ndjson"),
@@ -543,51 +564,44 @@ class ConfigScreen(ModalScreen[dict | None]):
 
                 api = s.get("api_server", {})
                 yield Label("API Server", classes="section-title")
-                yield Input(
-                    placeholder=f"Host ({api.get('host', '127.0.0.1')})",
+                yield from self._labeled_input(
+                    placeholder="Host",
                     id="cfg-api-host",
                     classes="config-input",
                     value=api.get("host", "127.0.0.1"),
                 )
-                yield Input(
-                    placeholder=f"Port ({api.get('port', 9734)})",
+                yield from self._labeled_input(
+                    placeholder="Port",
                     id="cfg-api-port",
                     classes="config-input",
                     value=str(api.get("port", 9734)),
                 )
-                yield Input(
-                    placeholder=f"Profile ({api.get('profile', 'default')})",
+                yield from self._labeled_input(
+                    placeholder="Profile",
                     id="cfg-api-profile",
                     classes="config-input",
                     value=api.get("profile", "default"),
                 )
-                yield Input(
-                    placeholder=f"Mode ({api.get('mode', 'agent')})",
+                yield from self._labeled_input(
+                    placeholder="Mode",
                     id="cfg-api-mode",
                     classes="config-input",
                     value=api.get("mode", "agent"),
                 )
-                yield Label(
-                    "Allowed browser origins (comma-separated, optional)",
-                    classes="config-label",
-                )
-                yield Input(
-                    placeholder="Allowed browser origins (blank = loopback only)",
+                yield from self._labeled_input(
+                    placeholder="Allowed browser origins (comma-separated, blank = loopback only)",
                     id="cfg-api-allowed-origins",
                     classes="config-input",
                     value=api.get("allowed_origins", ""),
                 )
-                yield Label(
-                    "Permission prompt mode (prompt or auto)", classes="config-label"
-                )
-                yield Input(
-                    placeholder=f"Permission mode ({api.get('permission_mode', 'prompt')})",
+                yield from self._labeled_input(
+                    placeholder="Permission prompt mode (prompt or auto)",
                     id="cfg-api-permission-mode",
                     classes="config-input",
                     value=api.get("permission_mode", "prompt"),
                 )
-                yield Input(
-                    placeholder=f"Permission timeout seconds, 0 waits indefinitely ({api.get('permission_timeout', 120.0)})",
+                yield from self._labeled_input(
+                    placeholder="Permission timeout seconds (0 = wait indefinitely)",
                     id="cfg-api-permission-timeout",
                     classes="config-input",
                     value=str(api.get("permission_timeout", 120.0)),
@@ -595,26 +609,26 @@ class ConfigScreen(ModalScreen[dict | None]):
 
                 eg = s.get("egress", {})
                 yield Label("Egress / Sub-Agent Routing", classes="section-title")
-                yield Input(
-                    placeholder=f"Trusted local hosts ({eg.get('trusted_hosts', '') or 'localhost,127.0.0.1,::1'})",
+                yield from self._labeled_input(
+                    placeholder="Trusted local hosts (default localhost,127.0.0.1,::1)",
                     id="cfg-egress-trusted-hosts",
                     classes="config-input",
                     value=eg.get("trusted_hosts", ""),
                 )
-                yield Input(
-                    placeholder=f"Redactors ({eg.get('redactors', 'secrets,pii,paths')})",
+                yield from self._labeled_input(
+                    placeholder="Redactors (comma-separated)",
                     id="cfg-egress-redactors",
                     classes="config-input",
                     value=eg.get("redactors", "secrets,pii,paths"),
                 )
-                yield Input(
-                    placeholder=f"Max return chars ({eg.get('max_chars', 4000)})",
+                yield from self._labeled_input(
+                    placeholder="Max return chars",
                     id="cfg-egress-max-chars",
                     classes="config-input",
                     value=str(eg.get("max_chars", 4000)),
                 )
-                yield Input(
-                    placeholder=f"Scan max chars ({eg.get('scan_max_chars', 2000000)})",
+                yield from self._labeled_input(
+                    placeholder="Scan max chars",
                     id="cfg-egress-scan-max-chars",
                     classes="config-input",
                     value=str(eg.get("scan_max_chars", 2000000)),
@@ -627,14 +641,14 @@ class ConfigScreen(ModalScreen[dict | None]):
 
                 paths = s.get("paths", {})
                 yield Label("Paths", classes="section-title")
-                yield Input(
-                    placeholder=f"Profiles dir ({paths.get('profiles_dir', 'profiles')})",
+                yield from self._labeled_input(
+                    placeholder="Profiles dir",
                     id="cfg-profiles-dir",
                     classes="config-input",
                     value=paths.get("profiles_dir", "profiles"),
                 )
-                yield Input(
-                    placeholder=f"Logs dir ({paths.get('logs_dir', 'logs')})",
+                yield from self._labeled_input(
+                    placeholder="Logs dir",
                     id="cfg-logs-dir",
                     classes="config-input",
                     value=paths.get("logs_dir", "logs"),
@@ -651,14 +665,14 @@ class ConfigScreen(ModalScreen[dict | None]):
                     id="cfg-resume-prompt",
                     value=bool(ss.get("resume_prompt", True)),
                 )
-                yield Input(
-                    placeholder=f"Default profile on startup ({ss.get('default_profile', 'default')})",
+                yield from self._labeled_input(
+                    placeholder="Default profile on startup",
                     id="cfg-default-profile",
                     classes="config-input",
                     value=ss.get("default_profile", "default"),
                 )
-                yield Input(
-                    placeholder=f"Max workspaces ({ws.get('max_workspaces', 20)})",
+                yield from self._labeled_input(
+                    placeholder="Max workspaces",
                     id="cfg-max-workspaces",
                     classes="config-input",
                     value=str(ws.get("max_workspaces", 20)),
@@ -721,6 +735,8 @@ class ConfigScreen(ModalScreen[dict | None]):
 
         ll = self.query_one("#cfg-log-level", RadioSet)
         log_level = self._radio_label(ll, "INFO")
+        # TUI-only toggle: not written to settings.json.
+        self.auto_approve_permissions = self._bool("#cfg-auto-approve-permissions")
 
         settings = {
             "backend": backend,

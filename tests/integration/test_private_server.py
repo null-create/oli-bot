@@ -22,14 +22,28 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def _isolated_env(home: Path) -> dict[str, str]:
+    import site
+
     env = {
         key: value for key, value in os.environ.items() if not key.startswith("OLI_")
     }
+    # Preserve access to dependencies installed for this interpreter even though
+    # HOME points at an isolated temp dir (which hides the real user site).
+    site_paths: list[str] = []
+    try:
+        site_paths.extend(site.getsitepackages())
+    except Exception:
+        pass
+    try:
+        site_paths.append(site.getusersitepackages())
+    except Exception:
+        pass
+    pythonpath = os.pathsep.join([str(REPO_ROOT), *[p for p in site_paths if p]])
     env.update(
         {
             "HOME": str(home),
             "PYTHONUNBUFFERED": "1",
-            "PYTHONPATH": str(REPO_ROOT),
+            "PYTHONPATH": pythonpath,
             # The settings file deliberately wins over these values. CLI flags
             # must still select the mock URL/model below.
             "OLI_OPENAI_BASE_URL": "http://127.0.0.1:1/from-env",

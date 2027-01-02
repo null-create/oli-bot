@@ -86,6 +86,8 @@ class OliBot(ChatRender):
         self.context_estimated = False
         self.current_session_id = ""
         self.model_size = "large"
+        # TUI-lifetime toggle: auto-approve tool permission prompts while in agent mode.
+        self.auto_approve_permissions = False
 
         self.server: PrivateServer | None = server
         self.client: OliClient | None = None
@@ -446,6 +448,14 @@ class OliBot(ChatRender):
 
     async def _answer_permission(self, event) -> None:
         assert self.client is not None
+        # "AUTO" sub-mode for AGENTS mode: auto-approve tool permissions for the
+        # lifetime of the TUI session. The toggle is UI-owned and does not
+        # change the server's permission policy.
+        if self.auto_approve_permissions and str(self.status.get("mode")) == "agent":
+            await self.client.respond_permission(
+                str(event.data.get("id", "")), "session"
+            )
+            return
         async with self._permission_lock:
             decision = await self.push_screen_wait(
                 PermissionScreen(str(event.data.get("description", "")))

@@ -691,17 +691,27 @@ class ClientCommands(App):
     async def _handle_config(self) -> None:
         flat = await self.client.get_config()
         self.settings = flat_to_nested(flat, self.settings)
-        result = await self.push_screen_wait(ConfigScreen(self.settings))
+        screen = ConfigScreen(
+            self.settings,
+            auto_approve_permissions=getattr(self, "auto_approve_permissions", False),
+        )
+        result = await self.push_screen_wait(screen)
         if result is None:
             return
+        # TUI-only toggle (not persisted). Applies for the lifetime of the TUI.
+        self.auto_approve_permissions = bool(
+            getattr(screen, "auto_approve_permissions", False)
+        )
         await self.client.update_config(nested_to_flat(result))
         self.settings = result
         self.config = self.settings_manager.to_appconfig(result)
         if not self._voice_active:
             self._voice_engine = None
         await self._refresh_state()
+        auto_note = " [bold]AUTO approvals ON[/bold] (agent mode)." if self.auto_approve_permissions else ""
         self._add_message(
-            "System", "Settings saved to [bold]~/.config/oli/settings.json[/bold]."
+            "System",
+            "Settings saved to [bold]~/.config/oli/settings.json[/bold]." + auto_note,
         )
 
     async def clear_conversation(self) -> None:
